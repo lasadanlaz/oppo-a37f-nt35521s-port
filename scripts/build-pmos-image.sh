@@ -138,6 +138,37 @@ if [ ! -f "$DISTFILES/$KERNEL_TARBALL" ]; then
 fi
 ls -lh "$DISTFILES/$KERNEL_TARBALL"
 
+# Regenerate the kernel aport's sha512sums from the local files ourselves.
+# `pmbootstrap checksum` is unreliable here (it fails copying APKBUILD back
+# from the native chroot), and abuild verifies checksums before building.
+# Hashing the actual aport files + the seeded tarball avoids stale sums.
+python3 - "$KERNEL_APORT/APKBUILD" "$KERNEL_APORT" "$DISTFILES/$KERNEL_TARBALL" <<'PY'
+import hashlib, os, re, sys
+
+apkbuild, aport, tarball = sys.argv[1:4]
+text = open(apkbuild).read()
+names = [
+	"panel-oppo-a37-truly-nt35521s.c",
+	"panel-oppo-a37-boe-ili9881c.c",
+	"linux-postmarketos-qcom-msm8916-v6.12.1-msm8916.tar.gz",
+	"config-postmarketos-qcom-msm8916.aarch64",
+	"config-postmarketos-qcom-msm8916.armv7",
+	"0001-kbuild-Add-fno-builtin-wcslen.patch",
+	"0002-oppo-a37-panel-driver.patch",
+	"0003-wcn36xx-disable-hwcrypto-bmps.patch",
+]
+lines = []
+for name in names:
+	path = tarball if name.endswith(".tar.gz") else os.path.join(aport, name)
+	digest = hashlib.sha512(open(path, "rb").read()).hexdigest()
+	lines.append(f"{digest}  {name}")
+new_block = 'sha512sums="\n' + "\n".join(lines) + '"\n'
+text, n = re.subn(r'(?ms)^sha512sums=".*?"\n', new_block, text, count=1)
+assert n == 1, "sha512sums block not found in kernel APKBUILD"
+open(apkbuild, "w").write(text)
+print("Regenerated kernel aport sha512sums")
+PY
+
 # --- Configure the build: device + TTY-only UI ---
 pmbootstrap config device oppo-a37f || fail_tail "pmbootstrap config device"
 pmbootstrap config ui none || fail_tail "pmbootstrap config ui none"
