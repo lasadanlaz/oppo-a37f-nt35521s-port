@@ -148,8 +148,10 @@ import hashlib, os, re, sys
 apkbuild, aport, tarball = sys.argv[1:4]
 text = open(apkbuild).read()
 names = [
-	"panel-oppo-a37-truly-nt35521s.c",
+	# Keep this in the same order as source= in APKBUILD; abuild pairs
+	# checksum lines with source entries positionally.
 	"panel-oppo-a37-boe-ili9881c.c",
+	"panel-oppo-a37-truly-nt35521s.c",
 	"linux-postmarketos-qcom-msm8916-v6.12.1-msm8916.tar.gz",
 	"config-postmarketos-qcom-msm8916.aarch64",
 	"config-postmarketos-qcom-msm8916.armv7",
