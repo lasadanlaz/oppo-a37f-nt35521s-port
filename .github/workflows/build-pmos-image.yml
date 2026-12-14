@@ -1,0 +1,46 @@
+name: Build pmOS image (TTY-only) - Oppo A37f NT35521S
+
+# Full postmarketOS image with UI "none" (TTY/console only, no GUI)
+# for the OPPO A37 with the Truly NT35521S panel. Manual trigger
+# only: a full image build takes roughly 1-3 hours on the runner.
+#
+# The pmbootstrap setup steps follow the Cheip OS "Port images"
+# workflow (which builds pmOS-based images on GitHub Actions):
+# clone pmbootstrap from GitLab, symlink pmbootstrap.py, init with
+# empty answers, then set values with `pmbootstrap config ...`.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pmbootstrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git openssl python3 kpartx xz-utils zip
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sudo modprobe loop || true
+          yes "" | pmbootstrap init || true
+          pmbootstrap config user user
+          pmbootstrap config hostname oppo-a37f
+
+      - name: Build TTY-only pmOS image
+        run: |
+          chmod +x scripts/build-pmos-image.sh
+          ./scripts/build-pmos-image.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pmos-oppo-a37f-tty-nt35521s
+          path: out/
+          if-no-files-found: error
