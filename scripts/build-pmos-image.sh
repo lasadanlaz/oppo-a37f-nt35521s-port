@@ -24,8 +24,13 @@ PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow"
 
 fail_tail() {
-	echo "error: $1 failed, last lines of pmbootstrap log:" >&2
-	tail -n 150 "$(pmbootstrap config work)/log.txt" >&2 || true
+	local log
+	log="$(pmbootstrap config work)/log.txt"
+	echo "error: $1 failed" >&2
+	echo "=== error lines from pmbootstrap log ===" >&2
+	grep -n "error:\|Error:\|FAILED\|undefined reference\|No rule to make\|fatal:" "$log" | tail -120 >&2 || true
+	echo "=== last lines of pmbootstrap log ===" >&2
+	tail -n 250 "$log" >&2 || true
 	exit 1
 }
 
