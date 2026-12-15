@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
 #   - UI "none" (TTY/console only, no GUI - for headless server use)
-#   - Truly NT35521S panel support (panel-oppo-a37-truly-nt35521s.c)
+#   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
 # Assumes pmbootstrap is already installed and initialized (see
@@ -60,18 +60,18 @@ if grep -qE '^[[:space:]]*pd-mapper[[:space:]]*$' "$APORTS/device/testing/device
 	exit 1
 fi
 
-# --- Inject the Truly NT35521S panel into the kernel aport ---
+# --- Inject the TM NT35521S panel into the kernel aport ---
 # Mirrors how the APKBUILD injects the BOE panel driver:
 # copy the .c file via source=, cp it into msm8916-generated/ in
 # prepare(), append obj-y, and switch the panel compatible in the DTS.
 KERNEL_APORT="$APORTS/device/testing/linux-postmarketos-qcom-msm8916"
-cp "$ROOT/panel-oppo-a37-truly-nt35521s.c" "$KERNEL_APORT/"
-python3 - "$KERNEL_APORT/APKBUILD" "$KERNEL_APORT/panel-oppo-a37-truly-nt35521s.c" <<'PY'
+cp "$ROOT/panel-oppo-a37-tm-nt35521s.c" "$KERNEL_APORT/"
+python3 - "$KERNEL_APORT/APKBUILD" "$KERNEL_APORT/panel-oppo-a37-tm-nt35521s.c" <<'PY'
 import hashlib, sys
 
 apkbuild_path, driver_path = sys.argv[1], sys.argv[2]
 text = open(apkbuild_path).read()
-driver_name = "panel-oppo-a37-truly-nt35521s.c"
+driver_name = "panel-oppo-a37-tm-nt35521s.c"
 
 def sub_once(old, new, what):
     global text
@@ -95,7 +95,7 @@ boe_cp = '\tcp "$srcdir/panel-oppo-a37-boe-ili9881c.c" drivers/gpu/drm/panel/msm
 sub_once(boe_cp,
          boe_cp
          + '\tcp "$srcdir/' + driver_name + '" drivers/gpu/drm/panel/msm8916-generated/\n'
-         + "\tsed -i 's/oppo,a37-boe-ili9881c/oppo,a37-truly-nt35521s/' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n",
+         + "\tsed -i 's/oppo,a37-boe-ili9881c/oppo,a37-tm-nt35521s/' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n",
          "prepare() cp line")
 
 boe_obj = '\techo "obj-y += panel-oppo-a37-boe-ili9881c.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n'
@@ -104,7 +104,7 @@ sub_once(boe_obj,
          "prepare() obj-y line")
 
 open(apkbuild_path, "w").write(text)
-print("APKBUILD patched for Truly NT35521S panel")
+print("APKBUILD patched for TM NT35521S panel")
 PY
 
 # --- Pre-seed the kernel tarball into pmbootstrap's distfiles cache ---
@@ -151,7 +151,7 @@ names = [
 	# Keep this in the same order as source= in APKBUILD; abuild pairs
 	# checksum lines with source entries positionally.
 	"panel-oppo-a37-boe-ili9881c.c",
-	"panel-oppo-a37-truly-nt35521s.c",
+	"panel-oppo-a37-tm-nt35521s.c",
 	"linux-postmarketos-qcom-msm8916-v6.12.1-msm8916.tar.gz",
 	"config-postmarketos-qcom-msm8916.aarch64",
 	"config-postmarketos-qcom-msm8916.armv7",
