@@ -202,7 +202,9 @@ pmbootstrap build --arch aarch64 linux-postmarketos-qcom-msm8916 \
 # --- Install the TTY-only rootfs (--split: separate boot/root images,
 #     as required by the lk2nd + ext2 boot partition layout) ---
 pmbootstrap -y install --zap --split --password "$PMOS_PASSWORD" \
-	--add "$EXTRA_PACKAGES" || fail_tail "pmbootstrap install"
+	--add "$EXTRA_PACKAGES" \
+	|| { sleep 60; pmbootstrap -y install --zap --split --password "$PMOS_PASSWORD" --add "$EXTRA_PACKAGES"; } \
+	|| fail_tail "pmbootstrap install"
 
 rm -rf "$EXP"
 pmbootstrap export "$EXP" || fail_tail "pmbootstrap export"
