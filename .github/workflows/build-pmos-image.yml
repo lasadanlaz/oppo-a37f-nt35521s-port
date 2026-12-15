@@ -1,4 +1,4 @@
-name: Build pmOS image (TTY-only) - Oppo A37f NT35521S
+name: Build pmOS image (SXMO) - Oppo A37f NT35521S
 
 # Full postmarketOS image with UI "none" (TTY/console only, no GUI)
 # for the OPPO A37 with the Truly NT35521S panel. Manual trigger
@@ -33,7 +33,7 @@ jobs:
           pmbootstrap config user user
           pmbootstrap config hostname oppo-a37f
 
-      - name: Build TTY-only pmOS image
+      - name: Build SXMO pmOS image
         run: |
           chmod +x scripts/build-pmos-image.sh
           ./scripts/build-pmos-image.sh
@@ -41,6 +41,6 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pmos-oppo-a37f-tty-nt35521s
+          name: pmos-oppo-a37f-sxmo-nt35521s
           path: out/
           if-no-files-found: error

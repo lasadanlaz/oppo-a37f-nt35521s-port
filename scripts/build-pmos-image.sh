@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
-#   - UI "console" (TTY console with on-screen keyboard/buffyboard)
+#   - UI "sxmo-de-sway" (SXMO with on-screen keyboard, larger fonts)
 #   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
@@ -178,7 +178,7 @@ PY
 
 # --- Configure the build: device + TTY-only UI ---
 pmbootstrap config device oppo-a37f || fail_tail "pmbootstrap config device"
-pmbootstrap config ui none || fail_tail "pmbootstrap config ui none"
+pmbootstrap config ui sxmo-de-sway || fail_tail "pmbootstrap config ui"
 pmbootstrap config hostname oppo-a37f || fail_tail "pmbootstrap config hostname"
 pmbootstrap config timezone Asia/Jakarta || fail_tail "pmbootstrap config timezone"
 # The device package ships OpenRC services (usb-network-fix.initd and a
@@ -207,6 +207,46 @@ pmbootstrap -y install --zap --split --password "$PMOS_PASSWORD" \
 rm -rf "$EXP"
 pmbootstrap export "$EXP" || fail_tail "pmbootstrap export"
 ls -lh "$EXP"
+
+# --- Enlarge fonts (SXMO on-screen keyboard + terminal) ---
+# Mount the freshly exported rootfs and drop in SXMO/foot config. This is
+# best-effort: if loop mounting is unavailable we keep going.
+FONT_OVERLAY="$ROOT/work/font-overlay"
+rm -rf "$FONT_OVERLAY"
+mkdir -p "$FONT_OVERLAY/home/user/.config/sxmo" \
+         "$FONT_OVERLAY/home/user/.config/foot" \
+         "$FONT_OVERLAY/etc/conf.d"
+cat > "$FONT_OVERLAY/home/user/.config/sxmo/profile" << 'EOF'
+# Larger on-screen keyboard (wvkbd) for the 720p A37 panel
+export SXMO_KEYBOARD_ARGS="--fn 'Monospace 22'"
+EOF
+cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
+[main]
+font=Monospace:size=14
+EOF
+cat > "$FONT_OVERLAY/etc/conf.d/consolefont" << 'EOF'
+consolefont="ter-v32b"
+EOF
+cat > "$FONT_OVERLAY/etc/conf.d/keymaps" << 'EOF'
+keymap="us"
+windowkeys="YES"
+extended_keymaps=""
+EOF
+if sudo -n true 2>/dev/null; then
+  ROOT_MNT="$ROOT/work/rootfs-mnt"
+  rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
+  if sudo mount -o loop,rw "$EXP/oppo-a37f-root.img" "$ROOT_MNT"; then
+    sudo cp -a "$FONT_OVERLAY/." "$ROOT_MNT/"
+    sudo chown -R 1000:1000 "$ROOT_MNT/home/user/.config" 2>/dev/null || true
+    sudo sync
+    sudo umount "$ROOT_MNT"
+    echo "Font overlay applied to rootfs"
+  else
+    echo "warning: could not mount rootfs for font overlay (skipping)" >&2
+  fi
+else
+  echo "warning: no passwordless sudo, skipping font overlay" >&2
+fi
 
 # --- Collect outputs + assemble a TWRP installer zip ---
 mkdir -p "$OUT"
