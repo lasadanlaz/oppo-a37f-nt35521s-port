@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
-#   - UI "none" (TTY/console only, no GUI - for headless server use)
+#   - UI "console" (TTY console with on-screen keyboard/buffyboard)
 #   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
@@ -223,14 +223,94 @@ cp "$PORT_CLONE/twrp_installer/lk2nd.img" "$STAGE/"
 cp -L "$EXP/vmlinuz" "$STAGE/pmos_boot/"
 cp -L "$EXP/initramfs" "$STAGE/pmos_boot/"
 cp -L "$EXP/dtbs/msm8916-oppo-a37.dtb" "$STAGE/pmos_boot/"
-# lk2nd boots pmOS via extlinux.conf on the pmOS_boot partition;
-# without it lk2nd falls back to the boot-partition boot-image path
-# and panics ("invalid device tree header"). The UUIDs in the
-# maintainer's copy are placeholders that update-binary patches
-# via sed at install time.
 mkdir -p "$STAGE/pmos_boot/extlinux"
 cp "$PORT_CLONE/twrp_installer/pmos_boot/extlinux/extlinux.conf" \
 	"$STAGE/pmos_boot/extlinux/extlinux.conf"
+
+# All-in-one updater-binary: flash boot/lk2nd+boot files, fix extlinux UUIDs,
+# then flash rootfs image if oppo-a37f-root.img is found nearby (SD/OTG/same folder).
+cat > "$STAGE/META-INF/com/google/android/update-binary" << 'UB'
+#!/sbin/sh
+OUTFD=$2
+ZIPFILE=$3
+ui_print() { echo -e "ui_print $1\nui_print" > /proc/self/fd/$OUTFD; }
+
+ui_print "========================================"
+ui_print "  OPPO A37f pmOS AIO installer          "
+ui_print "========================================"
+ui_print ""
+
+ui_print "- Extracting files..."
+mkdir -p /tmp/pmos_install
+unzip -o "$ZIPFILE" -d /tmp/pmos_install > /dev/null
+
+ui_print "- Flashing lk2nd to boot partition..."
+dd if=/tmp/pmos_install/lk2nd.img of=/dev/block/bootdevice/by-name/boot bs=4096
+
+ui_print "- Formatting system partition (pmOS_boot) to ext2..."
+umount /dev/block/bootdevice/by-name/system 2>/dev/null
+mke2fs -t ext2 -L pmOS_boot /dev/block/bootdevice/by-name/system
+
+ui_print "- Installing kernel, initramfs, and dtb..."
+mkdir -p /tmp/pmos_boot_mnt
+mount -t ext2 /dev/block/bootdevice/by-name/system /tmp/pmos_boot_mnt
+cp -r /tmp/pmos_install/pmos_boot/* /tmp/pmos_boot_mnt/
+
+BOOT_UUID=$(blkid /dev/block/bootdevice/by-name/system | grep -o 'UUID="[^"]*"' | cut -d'"' -f2)
+ui_print "  -> Boot UUID: ${BOOT_UUID:-unknown}"
+
+# find rootfs image
+IMG=""
+for d in /external_sd /external_sd/pmos-tty /external_sd/Download /usb_otg /usb_otg/pmos-tty /usb_otg/Download /usb-otg /usb-otg/pmos-tty /usbotg /usbotg/pmos-tty /sdcard1 /sdcard1/pmos-tty /sdcard1/Download /data/media/0 /sdcard /sdcard/Download; do
+  if [ -f "$d/oppo-a37f-root.img" ]; then IMG="$d/oppo-a37f-root.img"; break; fi
+done
+if [ -z "$IMG" ]; then
+  ZIPDIR=$(dirname "$ZIPFILE")
+  [ -f "$ZIPDIR/oppo-a37f-root.img" ] && IMG="$ZIPDIR/oppo-a37f-root.img"
+fi
+
+if [ -n "$IMG" ]; then
+  ui_print "- Found rootfs: $IMG"
+  ui_print "- Flashing rootfs to userdata (WIPE)..."
+  dd if="$IMG" of=/dev/block/bootdevice/by-name/userdata bs=1048576
+  RC=$?
+  sync
+  if [ "$RC" -ne 0 ]; then
+    ui_print "! dd rootfs gagal (exit $RC)"
+    umount /tmp/pmos_boot_mnt 2>/dev/null
+    exit 1
+  fi
+  ui_print "  -> rootfs flashed"
+else
+  ui_print "! oppo-a37f-root.img TIDAK ditemukan."
+  ui_print "  Boot+extlinux tetap dipasang."
+  ui_print "  Flash rootfs manual lalu jalankan zip fix-uuid."
+fi
+
+# fix UUIDs AFTER rootfs dd (dd overwrites userdata UUID)
+ROOT_UUID=$(blkid /dev/block/bootdevice/by-name/userdata | grep -o 'UUID="[^"]*"' | cut -d'"' -f2)
+if [ -n "$BOOT_UUID" ] && [ -n "$ROOT_UUID" ]; then
+  sed -i "s/pmos_boot_uuid=[^ ]*/pmos_boot_uuid=$BOOT_UUID/g" /tmp/pmos_boot_mnt/extlinux/extlinux.conf
+  sed -i "s/pmos_root_uuid=[^ ]*/pmos_root_uuid=$ROOT_UUID/g" /tmp/pmos_boot_mnt/extlinux/extlinux.conf
+  ui_print "- extlinux UUIDs updated:"
+  ui_print "  -> Boot UUID: $BOOT_UUID"
+  ui_print "  -> Root UUID: $ROOT_UUID"
+else
+  ui_print "! Warning: gagal deteksi UUID. Cek extlinux.conf."
+fi
+
+sync
+umount /tmp/pmos_boot_mnt 2>/dev/null
+rm -rf /tmp/pmos_install /tmp/pmos_boot_mnt
+
+ui_print ""
+ui_print "========================================"
+ui_print " Selesai! Reboot ke system.            "
+ui_print " Login: user / 147147                  "
+ui_print "========================================"
+UB
+chmod +x "$STAGE/META-INF/com/google/android/update-binary"
+
 (cd "$STAGE" && zip -r9 "$OUT/pmos-oppo-a37f-tty-installer.zip" META-INF lk2nd.img pmos_boot)
 
 (cd "$OUT" && sha256sum pmos-oppo-a37f-tty-installer.zip oppo-a37f-root.img vmlinuz initramfs msm8916-oppo-a37.dtb > SHA256SUMS)
