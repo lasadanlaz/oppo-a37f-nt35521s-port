@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // OPPO A37 (15399) TM/Tianma NT35521S 720p video panel driver.
-// Based on the msm8916-generated panel-oppo-a37-truly-nt35521s template.
+// Based on the msm8916-generated panel-oppo-a37-tm-nt35521s template.
 // Init/off sequences decoded from downstream DT node
 // qcom,mdss_dsi_oppo15399tm_nt35521s_720p_video (malkist01/A37 downstream DTSI).
 // UNTESTED on hardware - first porting iteration.
@@ -386,7 +386,7 @@ static struct mipi_dsi_driver oppo_a37_tm_nt35521s_driver = {
 	.probe = oppo_a37_tm_nt35521s_probe,
 	.remove = oppo_a37_tm_nt35521s_remove,
 	.driver = {
-		.name = "panel-oppo-a37-truly-nt35521s",
+		.name = "panel-oppo-a37-tm-nt35521s",
 		.of_match_table = oppo_a37_tm_nt35521s_of_match,
 	},
 };

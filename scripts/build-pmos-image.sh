@@ -105,7 +105,7 @@ sub_once(boe_cp,
 
 boe_obj = '\techo "obj-y += panel-oppo-a37-boe-ili9881c.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n'
 sub_once(boe_obj,
-         boe_obj + '\techo "obj-y += panel-oppo-a37-truly-nt35521s.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n',
+         boe_obj + '\techo "obj-y += panel-oppo-a37-tm-nt35521s.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n',
          "prepare() obj-y line")
 
 open(apkbuild_path, "w").write(text)
