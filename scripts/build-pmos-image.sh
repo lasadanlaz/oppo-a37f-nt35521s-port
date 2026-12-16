@@ -239,7 +239,16 @@ if sudo -n true 2>/dev/null; then
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
   if sudo mount -o loop,rw "$EXP/oppo-a37f-root.img" "$ROOT_MNT"; then
     sudo cp -a "$FONT_OVERLAY/." "$ROOT_MNT/"
+    # cp -a also copies the staging dirs' owner (runner UID 1001) onto
+    # /home, /etc and /etc/conf.d. Restore correct ownership or the
+    # unprivileged user cannot create /home/user/.local at login.
+    sudo chown root:root "$ROOT_MNT/home" "$ROOT_MNT/etc" \
+        "$ROOT_MNT/etc/conf.d" \
+        "$ROOT_MNT/etc/conf.d/consolefont" \
+        "$ROOT_MNT/etc/conf.d/keymaps" 2>/dev/null || true
+    sudo chown 1000:1000 "$ROOT_MNT/home/user" 2>/dev/null || true
     sudo chown -R 1000:1000 "$ROOT_MNT/home/user/.config" 2>/dev/null || true
+    sudo chmod 0755 "$ROOT_MNT/home/user" 2>/dev/null || true
     sudo sync
     sudo umount "$ROOT_MNT"
     echo "Font overlay applied to rootfs"
