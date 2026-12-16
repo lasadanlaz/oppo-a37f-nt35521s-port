@@ -164,3 +164,48 @@ untuk pemakaian server/headless yang ringan) lewat GitHub Actions:
   chroot native aarch64 via qemu, build kernel dari source) —
   estimasi 1–3 jam per run. Workflow build-kernel terpisah tetap
   dipertahankan untuk iterasi panel yang lebih cepat.
+
+## Fase 3: SXMO (sxmo-de-sway) + flash 1 zip
+
+Build sekarang menghasilkan UI **SXMO** (`sxmo-de-sway`) dengan font
+lebih besar (`Monospace 22` untuk wvkbd, `foot` 14, console
+`ter-v32b`), plus paket CLI `openssh,tmux,vim,nano,less,curl,wget,git,
+htop,usbutils,util-linux,shadow`.
+
+Artifact `out/` berisi:
+
+1. **`pmos-oppo-a37f-sxmo-flash.zip`** — installer + rootfs dalam
+   **satu zip**:
+   - flash `lk2nd.img` ke partisi `boot`
+   - format `pmOS_boot` (`system`) ke ext2, copy kernel/initramfs/dtb
+   - tulis rootfs ke `userdata` per chunk 64 MiB (isi zip,
+     diekstrak satu per satu lalu `dd`, karena `/tmp` TWRP tmpfs
+     tidak cukup untuk image ~1,8 GB)
+   - perbarui `pmos_boot_uuid` / `pmos_root_uuid` di `extlinux.conf`
+     (UUID dibaca mentah dari superblock offset `1024+0x68`, bukan
+     `blkid`/`tune2fs` TWRP lama)
+   - **tidak reboot otomatis**
+2. **`pmos-oppo-a37f-fix-uuid.zip`** — hanya memperbaiki UUID di
+   `extlinux.conf`; tidak menulis apa pun selain file itu.
+
+Cara flash: taruh zip di OTG (`/usb-otg/pmos-tty/`), flash
+`pmos-oppo-a37f-sxmo-flash.zip` dari TWRP, reboot manual. Pesan TWRP
+`Failed to mount '/data'` normal. Login `user` / `147147`.
+
+### Perbaikan agar SXMO mau start
+
+User pmOS di image ini **bukan uid 1000**, melainkan **uid 10000**
+(lihat `/etc/passwd` + `/etc/conf.d/tinydm`). Overlay font lewat
+`cp -a` sempat membuat `/home/user` milik uid runner/1000, sehingga
+sesi SXMO gagal dengan
+`mkdir: cannot create directory '/home/user/.local': Permission denied`
+dan UI tidak pernah tampil. Perbaikan:
+
+- saat build: uid/gid dibaca dari `/etc/passwd` image lalu
+  `chown -R` `/home/user`; `/home` dan `/etc` dikembalikan ke
+  `root:root`; `.cache`, `.local`, `.local/share`, `.local/state`,
+  `.config` dibuat sebagai user tersebut; `AUTOLOGIN_UID` di
+  `/etc/conf.d/tinydm` disamakan; user ditambahkan ke grup `audio`
+- saat boot: service OpenRC `sxmo-home-perms` (`before tinydm`)
+  memastikan ownership + direktori `/home/user` tetap benar
+  walaupun image tertulis dengan owner lain.
