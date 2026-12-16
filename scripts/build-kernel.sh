@@ -142,9 +142,9 @@ sed -i 's/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 1)/WCN36XX_CFG_VAL(ENABLE_DYNAMI
 grep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 0)' \
 	drivers/net/wireless/ath/wcn36xx/smd.c \
 	|| { echo "error: patch PS_DATA_INACTIVITY_TIMEOUT gagal" >&2; exit 1; }
-sed -i 's/^\([[:space:]]*\)wcn36xx_smd_enter_imps(wcn);/\1\/\/wcn36xx_smd_enter_imps(wcn);/' \
+sed -i 's/wcn36xx_smd_enter_imps(wcn);/\/\* enter_imps disabled (local fix) \*\/;/' \
 	drivers/net/wireless/ath/wcn36xx/main.c
-grep -q '//wcn36xx_smd_enter_imps(wcn);' \
+grep -q 'enter_imps disabled' \
 	drivers/net/wireless/ath/wcn36xx/main.c \
 	|| { echo "error: patch enter_imps gagal" >&2; exit 1; }
 
