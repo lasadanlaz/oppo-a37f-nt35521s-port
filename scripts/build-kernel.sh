@@ -135,11 +135,11 @@ grep -q 'local-mac-address = \[a8 1b 5a 84 82 03\]' "$DTS" \
 
 # Firmware power-save berdasarkan inaktivitas dimatikan di level config
 # HAL (BMPS enter sudah dimatikan patch 0003; IMPS dimatikan di sini):
-sed -i 's/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 200)/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 0)/g' \
+sed -i 's/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 200)/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)/g' \
 	drivers/net/wireless/ath/wcn36xx/smd.c
 sed -i 's/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 1)/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 0)/g' \
 	drivers/net/wireless/ath/wcn36xx/smd.c
-grep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 0)' \
+grep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)' \
 	drivers/net/wireless/ath/wcn36xx/smd.c \
 	|| { echo "error: patch PS_DATA_INACTIVITY_TIMEOUT gagal" >&2; exit 1; }
 sed -i 's/wcn36xx_smd_enter_imps(wcn);/\/\* enter_imps disabled (local fix) \*\/;/' \
