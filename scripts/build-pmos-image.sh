@@ -392,7 +392,7 @@ TMP=/tmp/pmos_aio
 UNZIP="unzip"
 command -v unzip >/dev/null 2>&1 || UNZIP="busybox unzip"
 
-die() { ui_print "! $1"; ui_print "  Berhenti. Tidak ada reboot otomatis."; exit 1; }
+die() { ui_print "! $1"; rm -rf "$TMP"; ui_print "  Berhenti. Tidak ada reboot otomatis."; exit 1; }
 
 # Read a filesystem UUID straight from the ext4 superblock (offset 1024+0x68)
 # instead of blkid/tune2fs, which the old TWRP e2fsprogs cannot read on images
@@ -438,6 +438,17 @@ mount -t ext2 "$BOOT_DEV" /tmp/pmos_boot_mnt 2>/dev/null \
 cp -r "$TMP/pmos_boot/." /tmp/pmos_boot_mnt/ || die "Gagal copy file boot."
 ui_print "  -> kernel/initramfs/dtb terpasang"
 
+# TWRP may have /data mounted rw (ext4). Writing raw while it is mounted
+# would let the kernel's page cache overwrite our freshly written rootfs.
+ui_print "- Unmount /data sebelum tulis userdata..."
+umount /data 2>/dev/null
+umount /data 2>/dev/null
+umount -l /data 2>/dev/null
+umount "$ROOT_DEV" 2>/dev/null
+if grep -q " /data " /proc/mounts 2>/dev/null; then
+  die "/data masih ter-mount. Di TWRP: Mount -> hilangkan centang Data, lalu flash ulang."
+fi
+
 ui_print "- Tulis rootfs ke userdata ($N_CHUNKS x ${CHUNK_MB}MB)"
 # >>> ROOTFS-LOOP
 i=0
@@ -449,9 +460,11 @@ while [ "$i" -lt "$N_CHUNKS" ]; do
   [ -s "$PART" ] || die "Gagal extract rootfs/part$NN dari zip."
   SZ=$(wc -c < "$PART" | tr -d ' ')
   ui_print "  -> part$NN: $SZ bytes @ $((i*CHUNK_MB))MB"
-  dd if="$PART" of="$ROOT_DEV" bs=1048576 seek=$((i*CHUNK_MB)) \
-    conv=notrunc 2>/dev/null \
-    || die "dd gagal di part$NN (penulisan userdata)."
+  # TWRP's busybox dd is built WITHOUT conv= support ("conv option
+  # disabled"), so no conv=notrunc here. Plain dd on a block device is
+  # fine (no truncation happens for block devices).
+  ERR=$(dd if="$PART" of="$ROOT_DEV" bs=1048576 seek=$((i*CHUNK_MB)) 2>&1) \
+    || die "dd gagal di part$NN: $ERR"
   rm -f "$PART"
   i=$((i+1))
 done
