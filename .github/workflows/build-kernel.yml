@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'panel-oppo-a37-truly-nt35521s.c'
+      - 'panel-oppo-a37-tm-nt35521s.c'
       - 'scripts/build-kernel.sh'
       - '.github/workflows/build-kernel.yml'
 

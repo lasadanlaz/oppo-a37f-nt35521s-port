@@ -5,7 +5,7 @@
 # This mirrors linux-postmarketos-qcom-msm8916/APKBUILD from
 # shitodcy/postmarketos-oppo-a37f-mainline-kernel (which builds the
 # BOE ILI9881C variant), with two changes:
-#   1. panel-oppo-a37-truly-nt35521s.c is copied into
+#   1. panel-oppo-a37-tm-nt35521s.c is copied into
 #      drivers/gpu/drm/panel/msm8916-generated/ and added with obj-y
 #   2. The panel compatible in msm8916-oppo-a37.dts is switched from
 #      "oppo,a37-boe-ili9881c" to "oppo,a37-truly-nt35521s"
@@ -107,12 +107,12 @@ grep -q "msm8916-oppo-a37.dtb" arch/arm64/boot/dts/qcom/Makefile \
 	|| echo 'dtb-$(CONFIG_ARCH_QCOM) += msm8916-oppo-a37.dtb' >> arch/arm64/boot/dts/qcom/Makefile
 
 # --- Truly NT35521S panel support (this port) ---
-cp "$ROOT/panel-oppo-a37-truly-nt35521s.c" drivers/gpu/drm/panel/msm8916-generated/
-grep -qx "obj-y += panel-oppo-a37-truly-nt35521s.o" drivers/gpu/drm/panel/msm8916-generated/Makefile \
-	|| echo "obj-y += panel-oppo-a37-truly-nt35521s.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile
-sed -i 's/oppo,a37-boe-ili9881c/oppo,a37-truly-nt35521s/g' \
+cp "$ROOT/panel-oppo-a37-tm-nt35521s.c" drivers/gpu/drm/panel/msm8916-generated/
+grep -qx "obj-y += panel-oppo-a37-tm-nt35521s.o" drivers/gpu/drm/panel/msm8916-generated/Makefile \
+	|| echo "obj-y += panel-oppo-a37-tm-nt35521s.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile
+sed -i 's/oppo,a37-boe-ili9881c/oppo,a37-tm-nt35521s/g' \
 	arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts
-grep -q 'compatible = "oppo,a37-truly-nt35521s"' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts
+grep -q 'compatible = "oppo,a37-tm-nt35521s"' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts
 if grep -q 'compatible = "oppo,a37-boe-ili9881c"' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts; then
 	echo "error: DTS still references the BOE panel" >&2
 	exit 1
