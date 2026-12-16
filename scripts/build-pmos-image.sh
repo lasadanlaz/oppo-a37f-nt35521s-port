@@ -303,7 +303,9 @@ ui_print "  -> Boot UUID: ${BOOT_UUID:-unknown}"
 
 # find rootfs image
 IMG=""
-for d in /external_sd /external_sd/pmos-tty /external_sd/Download /usb_otg /usb_otg/pmos-tty /usb_otg/Download /usb-otg /usb-otg/pmos-tty /usbotg /usbotg/pmos-tty /sdcard1 /sdcard1/pmos-tty /sdcard1/Download /data/media/0 /sdcard /sdcard/Download; do
+# Only search external storage (OTG/SD): reading the image from internal
+# storage risks dd overwriting the file while it is being read.
+for d in /external_sd /external_sd/pmos-tty /external_sd/Download /usb_otg /usb_otg/pmos-tty /usb_otg/Download /usb-otg /usb-otg/pmos-tty /usbotg /usbotg/pmos-tty /sdcard1 /sdcard1/pmos-tty /sdcard1/Download; do
   if [ -f "$d/oppo-a37f-root.img" ]; then IMG="$d/oppo-a37f-root.img"; break; fi
 done
 if [ -z "$IMG" ]; then
@@ -326,6 +328,7 @@ if [ -n "$IMG" ]; then
 else
   ui_print "! oppo-a37f-root.img TIDAK ditemukan."
   ui_print "  Boot+extlinux tetap dipasang."
+  ui_print "  Taruh oppo-a37f-root.img di OTG/SD (BUKAN internal)."
   ui_print "  Flash rootfs manual lalu jalankan zip fix-uuid."
 fi
 
