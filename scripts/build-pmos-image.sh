@@ -239,19 +239,102 @@ if sudo -n true 2>/dev/null; then
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
   if sudo mount -o loop,rw "$EXP/oppo-a37f-root.img" "$ROOT_MNT"; then
     sudo cp -a "$FONT_OVERLAY/." "$ROOT_MNT/"
+
+    # The pmOS default user is NOT uid 1000 on current pmbootstrap images
+    # (it is 10000, see /etc/conf.d/tinydm). Read the real uid/gid from the
+    # image's own /etc/passwd instead of guessing: if /home/user belongs to
+    # another uid, the SXMO session fails with
+    # "mkdir: cannot create directory '/home/user/.local': Permission denied"
+    # and the UI never starts.
+    USER_UID=$(awk -F: '$6=="/home/user"{print $3}' "$ROOT_MNT/etc/passwd" | head -n1)
+    USER_GID=$(awk -F: '$6=="/home/user"{print $4}' "$ROOT_MNT/etc/passwd" | head -n1)
+    [ -n "$USER_UID" ] || USER_UID=10000
+    [ -n "$USER_GID" ] || USER_GID=10000
+    echo "pmOS user uid:gid = $USER_UID:$USER_GID"
+
     # cp -a also copies the staging dirs' owner (runner UID 1001) onto
-    # /home, /etc and /etc/conf.d. Restore correct ownership or the
-    # unprivileged user cannot create /home/user/.local at login.
+    # /home, /etc and /etc/conf.d. Restore root ownership there.
     sudo chown root:root "$ROOT_MNT/home" "$ROOT_MNT/etc" \
         "$ROOT_MNT/etc/conf.d" \
         "$ROOT_MNT/etc/conf.d/consolefont" \
         "$ROOT_MNT/etc/conf.d/keymaps" 2>/dev/null || true
-    sudo chown 1000:1000 "$ROOT_MNT/home/user" 2>/dev/null || true
-    sudo chown -R 1000:1000 "$ROOT_MNT/home/user/.config" 2>/dev/null || true
-    sudo chmod 0755 "$ROOT_MNT/home/user" 2>/dev/null || true
+    sudo chown -R "$USER_UID:$USER_GID" "$ROOT_MNT/home/user"
+    sudo chmod 0755 "$ROOT_MNT/home/user"
+
+    # Pre-create the XDG dirs as the real user so the first session does not
+    # depend on mkdir succeeding inside /home/user.
+    sudo install -d -o "$USER_UID" -g "$USER_GID" -m 0755 \
+        "$ROOT_MNT/home/user/.cache" \
+        "$ROOT_MNT/home/user/.local" \
+        "$ROOT_MNT/home/user/.local/share" \
+        "$ROOT_MNT/home/user/.local/state" \
+        "$ROOT_MNT/home/user/.config"
+
+    # tinydm autologin (and the session) must use the passwd uid.
+    if [ -f "$ROOT_MNT/etc/conf.d/tinydm" ]; then
+      sudo sed -i "s/^AUTOLOGIN_UID=.*/AUTOLOGIN_UID=$USER_UID/" \
+        "$ROOT_MNT/etc/conf.d/tinydm"
+    fi
+
+    # Audio needs the audio group; user is already in input/video/netdev/plugdev.
+    sudo python3 - "$ROOT_MNT/etc/group" user <<'PY'
+import sys
+path, user = sys.argv[1], sys.argv[2]
+groups = ("audio", "input", "video", "netdev", "plugdev", "wheel")
+lines = open(path).read().splitlines()
+changed = False
+for i, line in enumerate(lines):
+    parts = line.split(":")
+    if len(parts) < 4 or parts[0] not in groups:
+        continue
+    members = [m for m in parts[3].split(",") if m]
+    if user not in members:
+        members.append(user)
+        parts[3] = ",".join(members)
+        lines[i] = ":".join(parts)
+        changed = True
+open(path, "w").write("\n".join(lines) + "\n")
+print("group membership patched" if changed else "group membership already ok")
+PY
+
+    # Belt and braces: repair ownership/dirs before the session starts, on
+    # every boot (in case the image was written with wrong ownership again).
+    sudo tee "$ROOT_MNT/etc/init.d/sxmo-home-perms" >/dev/null << 'INITD'
+#!/sbin/openrc-run
+# Keeps /home/user usable for the pmOS user before tinydm starts SXMO.
+# Guards against the "mkdir: cannot create directory '/home/user/.local':
+# Permission denied" failure that prevents SXMO from starting.
+description="Ensure SXMO user home ownership"
+
+depend() {
+	after localmount
+	before tinydm
+}
+
+start() {
+	ebegin "Ensuring /home/user ownership"
+	uid=$(awk -F: '$6=="/home/user"{print $3}' /etc/passwd | head -n1)
+	gid=$(awk -F: '$6=="/home/user"{print $4}' /etc/passwd | head -n1)
+	[ -n "$uid" ] || uid=10000
+	[ -n "$gid" ] || gid=10000
+	mkdir -p /home/user/.cache /home/user/.local/state \
+		/home/user/.local/share /home/user/.config
+	chown "$uid:$gid" /home/user /home/user/.cache /home/user/.local \
+		/home/user/.local/state /home/user/.local/share /home/user/.config \
+		2>/dev/null
+	chmod 0755 /home/user
+	[ "$(stat -c %u /home/user 2>/dev/null)" = "$uid" ] || \
+		chown -R "$uid:$gid" /home/user
+	eend $?
+}
+INITD
+    sudo chmod 0755 "$ROOT_MNT/etc/init.d/sxmo-home-perms"
+    sudo ln -sf /etc/init.d/sxmo-home-perms \
+      "$ROOT_MNT/etc/runlevels/default/sxmo-home-perms"
+
     sudo sync
     sudo umount "$ROOT_MNT"
-    echo "Font overlay applied to rootfs"
+    echo "Font overlay + ownership/runtime fixes applied to rootfs"
   else
     echo "warning: could not mount rootfs for font overlay (skipping)" >&2
   fi
@@ -259,119 +342,199 @@ else
   echo "warning: no passwordless sudo, skipping font overlay" >&2
 fi
 
-# --- Collect outputs + assemble a TWRP installer zip ---
+# --- Collect outputs + assemble flashable zips ---
+# The raw rootfs image stays in work/ (NOT in out/): it is ~1.8 GB and would
+# double the artifact size. It is embedded in the AIO zip instead.
 mkdir -p "$OUT"
-cp -L "$EXP/oppo-a37f-root.img" "$OUT/"
 cp -L "$EXP/vmlinuz" "$OUT/"
 cp -L "$EXP/initramfs" "$OUT/"
 cp -L "$EXP/dtbs/msm8916-oppo-a37.dtb" "$OUT/"
 
-STAGE="$ROOT/work/installer-staging"
-rm -rf "$STAGE"
-mkdir -p "$STAGE/pmos_boot"
-cp -r "$PORT_CLONE/twrp_installer/META-INF" "$STAGE/"
-cp "$PORT_CLONE/twrp_installer/lk2nd.img" "$STAGE/"
-cp -L "$EXP/vmlinuz" "$STAGE/pmos_boot/"
-cp -L "$EXP/initramfs" "$STAGE/pmos_boot/"
-cp -L "$EXP/dtbs/msm8916-oppo-a37.dtb" "$STAGE/pmos_boot/"
-mkdir -p "$STAGE/pmos_boot/extlinux"
-cp "$PORT_CLONE/twrp_installer/pmos_boot/extlinux/extlinux.conf" \
-	"$STAGE/pmos_boot/extlinux/extlinux.conf"
+# ---------------------------------------------------------------------------
+# Zip 1/2: AIO flash = installer (lk2nd + pmOS_boot) + rootfs, one file.
+# The rootfs image is split into ${CHUNK_MB} MiB entries and written chunk by
+# chunk, because TWRP's /tmp is tmpfs: unpacking a ~2 GB image there fails.
+# ---------------------------------------------------------------------------
+AIO_STAGE="$ROOT/work/aio-staging"
+rm -rf "$AIO_STAGE"
+mkdir -p "$AIO_STAGE/META-INF/com/google/android" \
+         "$AIO_STAGE/pmos_boot/extlinux" "$AIO_STAGE/rootfs"
 
-# All-in-one updater-binary: flash boot/lk2nd+boot files, fix extlinux UUIDs,
-# then flash rootfs image if oppo-a37f-root.img is found nearby (SD/OTG/same folder).
-cat > "$STAGE/META-INF/com/google/android/update-binary" << 'UB'
+cp "$PORT_CLONE/twrp_installer/lk2nd.img" "$AIO_STAGE/"
+cp -L "$EXP/vmlinuz" "$AIO_STAGE/pmos_boot/"
+cp -L "$EXP/initramfs" "$AIO_STAGE/pmos_boot/"
+cp -L "$EXP/dtbs/msm8916-oppo-a37.dtb" "$AIO_STAGE/pmos_boot/"
+cp "$PORT_CLONE/twrp_installer/pmos_boot/extlinux/extlinux.conf" \
+   "$AIO_STAGE/pmos_boot/extlinux/extlinux.conf"
+
+CHUNK_MB=64
+rm -f "$AIO_STAGE"/rootfs/part*
+split -b "${CHUNK_MB}M" -d -a 3 "$EXP/oppo-a37f-root.img" \
+      "$AIO_STAGE/rootfs/part"
+N_CHUNKS=$(find "$AIO_STAGE/rootfs" -name 'part*' | wc -l)
+echo "rootfs split into $N_CHUNKS chunks of ${CHUNK_MB} MiB"
+
+cat > "$AIO_STAGE/META-INF/com/google/android/update-binary" << 'UB'
 #!/sbin/sh
+# AIO installer for OPPO A37f pmOS (SXMO): lk2nd + pmOS_boot + rootfs.
+# No reboot is issued on purpose: reboot manually when the script finishes.
 OUTFD=$2
 ZIPFILE=$3
 ui_print() { echo -e "ui_print $1\nui_print" > /proc/self/fd/$OUTFD; }
 
-ui_print "========================================"
-ui_print "  OPPO A37f pmOS AIO installer          "
-ui_print "========================================"
-ui_print ""
+CHUNK_MB=__CHUNK_MB__
+N_CHUNKS=__N_CHUNKS__
 
-ui_print "- Extracting files..."
-mkdir -p /tmp/pmos_install
-unzip -o "$ZIPFILE" -d /tmp/pmos_install > /dev/null
+BOOT_DEV=${BOOT_DEV:-/dev/block/bootdevice/by-name/system}
+ROOT_DEV=${ROOT_DEV:-/dev/block/bootdevice/by-name/userdata}
+TMP=/tmp/pmos_aio
 
-ui_print "- Flashing lk2nd to boot partition..."
-dd if=/tmp/pmos_install/lk2nd.img of=/dev/block/bootdevice/by-name/boot bs=4096
+UNZIP="unzip"
+command -v unzip >/dev/null 2>&1 || UNZIP="busybox unzip"
 
-ui_print "- Formatting system partition (pmOS_boot) to ext2..."
-umount /dev/block/bootdevice/by-name/system 2>/dev/null
-mke2fs -t ext2 -L pmOS_boot /dev/block/bootdevice/by-name/system
+die() { ui_print "! $1"; ui_print "  Berhenti. Tidak ada reboot otomatis."; exit 1; }
 
-ui_print "- Installing kernel, initramfs, and dtb..."
-mkdir -p /tmp/pmos_boot_mnt
-mount -t ext2 /dev/block/bootdevice/by-name/system /tmp/pmos_boot_mnt
-cp -r /tmp/pmos_install/pmos_boot/* /tmp/pmos_boot_mnt/
-
-BOOT_UUID=$(blkid /dev/block/bootdevice/by-name/system | grep -o 'UUID="[^"]*"' | cut -d'"' -f2)
-ui_print "  -> Boot UUID: ${BOOT_UUID:-unknown}"
-
-# find rootfs image
-IMG=""
-# Only search external storage (OTG/SD): reading the image from internal
-# storage risks dd overwriting the file while it is being read.
-for d in /external_sd /external_sd/pmos-tty /external_sd/Download /usb_otg /usb_otg/pmos-tty /usb_otg/Download /usb-otg /usb-otg/pmos-tty /usbotg /usbotg/pmos-tty /sdcard1 /sdcard1/pmos-tty /sdcard1/Download; do
-  if [ -f "$d/oppo-a37f-root.img" ]; then IMG="$d/oppo-a37f-root.img"; break; fi
-done
-if [ -z "$IMG" ]; then
-  ZIPDIR=$(dirname "$ZIPFILE")
-  [ -f "$ZIPDIR/oppo-a37f-root.img" ] && IMG="$ZIPDIR/oppo-a37f-root.img"
-fi
-
-if [ -n "$IMG" ]; then
-  ui_print "- Found rootfs: $IMG"
-  ui_print "- Flashing rootfs to userdata (WIPE)..."
-  dd if="$IMG" of=/dev/block/bootdevice/by-name/userdata bs=1048576
-  RC=$?
-  sync
-  if [ "$RC" -ne 0 ]; then
-    ui_print "! dd rootfs gagal (exit $RC)"
-    umount /tmp/pmos_boot_mnt 2>/dev/null
-    exit 1
+# Read a filesystem UUID straight from the ext4 superblock (offset 1024+0x68)
+# instead of blkid/tune2fs, which the old TWRP e2fsprogs cannot read on images
+# using orphan_file/metadata_csum_seed/64bit.
+uuid_raw() {
+  HEX=$(dd if="$1" bs=1 skip=$((1024+0x68)) count=16 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#HEX}" -eq 32 ]; then
+    echo "$HEX" | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/'
   fi
-  ui_print "  -> rootfs flashed"
-else
-  ui_print "! oppo-a37f-root.img TIDAK ditemukan."
-  ui_print "  Boot+extlinux tetap dipasang."
-  ui_print "  Taruh oppo-a37f-root.img di OTG/SD (BUKAN internal)."
-  ui_print "  Flash rootfs manual lalu jalankan zip fix-uuid."
-fi
+}
 
-# fix UUIDs AFTER rootfs dd (dd overwrites userdata UUID)
-ROOT_UUID=$(blkid /dev/block/bootdevice/by-name/userdata | grep -o 'UUID="[^"]*"' | cut -d'"' -f2)
+ui_print "========================================"
+ui_print "  OPPO A37f pmOS SXMO - AIO flash      "
+ui_print "  (boot + rootfs dalam 1 zip)          "
+ui_print "========================================"
+
+rm -rf "$TMP"
+mkdir -p "$TMP/pmos_boot/extlinux" "$TMP/rootfs"
+
+ui_print "- Extract file boot..."
+$UNZIP -o -d "$TMP" "$ZIPFILE" \
+  lk2nd.img pmos_boot/vmlinuz pmos_boot/initramfs \
+  pmos_boot/msm8916-oppo-a37.dtb pmos_boot/extlinux/extlinux.conf \
+  >/dev/null 2>&1
+for f in lk2nd.img pmos_boot/vmlinuz pmos_boot/initramfs \
+         pmos_boot/msm8916-oppo-a37.dtb pmos_boot/extlinux/extlinux.conf; do
+  [ -f "$TMP/$f" ] || die "File $f tidak ada di zip (zip tidak lengkap)."
+done
+
+ui_print "- Flash lk2nd ke boot..."
+dd if="$TMP/lk2nd.img" of=/dev/block/bootdevice/by-name/boot bs=4096 2>/dev/null \
+  || die "Gagal menulis lk2nd ke boot."
+ui_print "  -> ok"
+
+ui_print "- Format pmOS_boot (system) ext2..."
+umount "$BOOT_DEV" 2>/dev/null
+mke2fs -t ext2 -F -L pmOS_boot "$BOOT_DEV" >/dev/null 2>&1 \
+  || die "Gagal format pmOS_boot."
+mkdir -p /tmp/pmos_boot_mnt
+mount -t ext2 "$BOOT_DEV" /tmp/pmos_boot_mnt 2>/dev/null \
+  || mount "$BOOT_DEV" /tmp/pmos_boot_mnt 2>/dev/null \
+  || die "Gagal mount pmOS_boot."
+cp -r "$TMP/pmos_boot/." /tmp/pmos_boot_mnt/ || die "Gagal copy file boot."
+ui_print "  -> kernel/initramfs/dtb terpasang"
+
+ui_print "- Tulis rootfs ke userdata ($N_CHUNKS x ${CHUNK_MB}MB)"
+# >>> ROOTFS-LOOP
+i=0
+while [ "$i" -lt "$N_CHUNKS" ]; do
+  NN=$(printf '%03d' "$i")
+  PART="$TMP/rootfs/part$NN"
+  rm -f "$PART"
+  $UNZIP -o -d "$TMP" "$ZIPFILE" "rootfs/part$NN" >/dev/null 2>&1
+  [ -s "$PART" ] || die "Gagal extract rootfs/part$NN dari zip."
+  SZ=$(wc -c < "$PART" | tr -d ' ')
+  ui_print "  -> part$NN: $SZ bytes @ $((i*CHUNK_MB))MB"
+  dd if="$PART" of="$ROOT_DEV" bs=1048576 seek=$((i*CHUNK_MB)) \
+    conv=notrunc 2>/dev/null \
+    || die "dd gagal di part$NN (penulisan userdata)."
+  rm -f "$PART"
+  i=$((i+1))
+done
+# <<< ROOTFS-LOOP
+sync
+ui_print "  -> rootfs selesai"
+
+ui_print "- Fix UUID di extlinux.conf..."
+BOOT_UUID=$(uuid_raw "$BOOT_DEV")
+ROOT_UUID=$(uuid_raw "$ROOT_DEV")
+ui_print "  -> Boot UUID: ${BOOT_UUID:-GAGAL}"
+ui_print "  -> Root UUID: ${ROOT_UUID:-GAGAL}"
 if [ -n "$BOOT_UUID" ] && [ -n "$ROOT_UUID" ]; then
   sed -i "s/pmos_boot_uuid=[^ ]*/pmos_boot_uuid=$BOOT_UUID/g" /tmp/pmos_boot_mnt/extlinux/extlinux.conf
   sed -i "s/pmos_root_uuid=[^ ]*/pmos_root_uuid=$ROOT_UUID/g" /tmp/pmos_boot_mnt/extlinux/extlinux.conf
-  ui_print "- extlinux UUIDs updated:"
-  ui_print "  -> Boot UUID: $BOOT_UUID"
-  ui_print "  -> Root UUID: $ROOT_UUID"
+  ui_print "  -> extlinux.conf sudah diperbarui"
 else
-  ui_print "! Warning: gagal deteksi UUID. Cek extlinux.conf."
+  ui_print "! UUID tidak terbaca. Flash pmos-oppo-a37f-fix-uuid.zip"
+  ui_print "  sebelum reboot, kalau tidak boot akan gagal cari rootfs."
 fi
 
 sync
 umount /tmp/pmos_boot_mnt 2>/dev/null
-rm -rf /tmp/pmos_install /tmp/pmos_boot_mnt
+rm -rf "$TMP"
 
 ui_print ""
 ui_print "========================================"
-ui_print " Selesai! Reboot ke system.            "
-ui_print " Login: user / 147147                  "
+ui_print " Selesai. TIDAK reboot otomatis.       "
+ui_print " 1. Reboot -> System                   "
+ui_print " 2. Keyboard: Volume Down / swipe bawah"
 ui_print "========================================"
+ui_print "TWRP 'Failed to mount /data' = normal."
+exit 0
 UB
-chmod +x "$STAGE/META-INF/com/google/android/update-binary"
+sed -i "s/__CHUNK_MB__/$CHUNK_MB/; s/__N_CHUNKS__/$N_CHUNKS/" \
+  "$AIO_STAGE/META-INF/com/google/android/update-binary"
+chmod +x "$AIO_STAGE/META-INF/com/google/android/update-binary"
 
-(cd "$STAGE" && zip -r9 "$OUT/pmos-oppo-a37f-tty-installer.zip" META-INF lk2nd.img pmos_boot)
+(cd "$AIO_STAGE" && zip -q -r -6 "$OUT/pmos-oppo-a37f-sxmo-flash.zip" \
+  META-INF lk2nd.img pmos_boot rootfs)
+# Free the ~1.8 GB of chunks again: no point keeping them for the upload.
+rm -rf "$AIO_STAGE/rootfs"
 
-(cd "$OUT" && sha256sum pmos-oppo-a37f-tty-installer.zip oppo-a37f-root.img vmlinuz initramfs msm8916-oppo-a37.dtb > SHA256SUMS)
+# ---------------------------------------------------------------------------
+# Zip 2/2: standalone UUID fixer (only writes extlinux.conf on pmOS_boot)
+# ---------------------------------------------------------------------------
+UUID_STAGE="$ROOT/work/uuid-staging"
+rm -rf "$UUID_STAGE"
+mkdir -p "$UUID_STAGE/META-INF/com/google/android"
+cp "$ROOT/scripts/fix-uuid.sh" \
+   "$UUID_STAGE/META-INF/com/google/android/update-binary"
+chmod +x "$UUID_STAGE/META-INF/com/google/android/update-binary"
+(cd "$UUID_STAGE" && zip -q -r -9 "$OUT/pmos-oppo-a37f-fix-uuid.zip" META-INF)
+
+cat > "$OUT/FLASH-README.txt" << README
+OPPO A37f - postmarketOS SXMO (TM NT35521S panel)
+=================================================
+
+1) pmos-oppo-a37f-sxmo-flash.zip  (installer + rootfs, 1 zip)
+   - flash lk2nd ke partisi boot
+   - format pmOS_boot (system) ke ext2, copy kernel/initramfs/dtb
+   - tulis rootfs ke userdata (chunk ${CHUNK_MB} MB, isi zip)
+   - perbarui UUID di extlinux.conf
+   Taruh di OTG (/usb-otg/pmos-tty/), flash dari TWRP, reboot manual.
+   Perkiraan 5-15 menit: JANGAN cabut OTG.
+
+2) pmos-oppo-a37f-fix-uuid.zip  (perbaikan UUID saja)
+   Hanya dipakai kalau boot gagal karena UUID (kernel panic
+   "Unable to mount root fs", atau extlinux UUID salah).
+   Tidak menulis apa pun selain extlinux.conf.
+
+Login : user / $PMOS_PASSWORD
+Keyboard SXMO : tombol Volume Down, atau swipe dari tepi bawah ke atas
+Menu aplikasi : swipe dari tepi atas ke bawah
+
+Catatan: pesan TWRP "Failed to mount '/data'" normal - abaikan.
+README
+
+(cd "$OUT" && sha256sum pmos-oppo-a37f-sxmo-flash.zip \
+  pmos-oppo-a37f-fix-uuid.zip > SHA256SUMS)
+
 echo "Done. Artifacts in $OUT:"
 ls -lh "$OUT"
-echo "Flash: TWRP backup first (copy it OUT of internal storage), then follow"
-echo "the v1.2 release instructions, replacing vmlinuz/dtb with these:"
-echo "  format userdata ext4 -> dd oppo-a37f-root.img to userdata ->"
-echo "  twrp install pmos-oppo-a37f-tty-installer.zip -> reboot"
-echo "First login (TTY console): user / $PMOS_PASSWORD"
+echo "Flash order: pmos-oppo-a37f-sxmo-flash.zip -> reboot manual."
+echo "Only if boot complains about the root UUID: pmos-oppo-a37f-fix-uuid.zip."
+echo "User login: user / $PMOS_PASSWORD (uid is taken from /etc/passwd)."
