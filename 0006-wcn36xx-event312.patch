@@ -1,0 +1,74 @@
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -2853,6 +2853,51 @@
+ 	return -ENOENT;
+ }
+ 
++static int wcn36xx_smd_event312_ind(struct wcn36xx *wcn,
++				    void *buf,
++				    size_t len)
++{
++	struct wcn36xx_hal_delete_sta_context_ind_msg *rsp_ctx = buf;
++	struct indicate_del_sta *rsp_del = buf;
++	struct wcn36xx_vif *vif_priv;
++	struct ieee80211_vif *vif;
++
++	/* Firmware newer than this driver's headers reports STA deletion
++	 * as message type 312. It arrives right after every deauth, while
++	 * the classic delete-sta-context indication (67) never appears.
++	 * Handle both known payload formats; the classic handler checks
++	 * the length and BSSID before acting.
++	 */
++	if (len == sizeof(*rsp_ctx))
++		return wcn36xx_smd_delete_sta_context_ind(wcn, buf, len);
++
++	if (len < sizeof(*rsp_del)) {
++		wcn36xx_warn("Corrupted event 312 indication len %zu\n", len);
++		return -EIO;
++	}
++
++	wcn36xx_info("event 312 del sta aid %u sta_index %u bss_index %u reason %u status %u\n",
++		     rsp_del->aid, rsp_del->sta_index, rsp_del->bss_index,
++		     rsp_del->reason_code, rsp_del->status);
++
++	list_for_each_entry(vif_priv, &wcn->vif_list, list) {
++		rcu_read_lock();
++		vif = wcn36xx_priv_to_vif(vif_priv);
++		if (vif->type == NL80211_IFTYPE_STATION &&
++		    vif_priv->sta_assoc &&
++		    vif_priv->bss_index == rsp_del->bss_index) {
++			rcu_read_unlock();
++			wcn36xx_info("event 312: connection loss bss_index %d\n",
++				     vif_priv->bss_index);
++			ieee80211_connection_loss(vif);
++			return 0;
++		}
++		rcu_read_unlock();
++	}
++
++	return -ENOENT;
++}
++
+ static int wcn36xx_smd_print_reg_info_ind(struct wcn36xx *wcn,
+ 					  void *buf,
+ 					  size_t len)
+@@ -3364,6 +3409,7 @@
+ 	case WCN36XX_HAL_OTA_TX_COMPL_IND:
+ 	case WCN36XX_HAL_MISSED_BEACON_IND:
+ 	case WCN36XX_HAL_DELETE_STA_CONTEXT_IND:
++	case 312: /* firmware DEL_STA indication (newer than headers) */
+ 	case WCN36XX_HAL_PRINT_REG_INFO_IND:
+ 	case WCN36XX_HAL_SCAN_OFFLOAD_IND:
+ 		msg_ind = kmalloc(struct_size(msg_ind, msg, len), GFP_ATOMIC);
+@@ -3435,6 +3481,11 @@
+ 							   hal_ind_msg->msg,
+ 							   hal_ind_msg->msg_len);
+ 			break;
++		case 312:
++			wcn36xx_smd_event312_ind(wcn,
++						   hal_ind_msg->msg,
++						   hal_ind_msg->msg_len);
++			break;
+ 		case WCN36XX_HAL_PRINT_REG_INFO_IND:
+ 			wcn36xx_smd_print_reg_info_ind(wcn,
+ 						       hal_ind_msg->msg,

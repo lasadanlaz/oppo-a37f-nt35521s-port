@@ -71,12 +71,14 @@ fi
 # prepare(), append obj-y, and switch the panel compatible in the DTS.
 KERNEL_APORT="$APORTS/device/testing/linux-postmarketos-qcom-msm8916"
 cp "$ROOT/panel-oppo-a37-tm-nt35521s.c" "$KERNEL_APORT/"
-python3 - "$KERNEL_APORT/APKBUILD" "$KERNEL_APORT/panel-oppo-a37-tm-nt35521s.c" <<'PY'
+cp "$ROOT/0006-wcn36xx-event312.patch" "$KERNEL_APORT/"
+python3 - "$KERNEL_APORT/APKBUILD" "$KERNEL_APORT/panel-oppo-a37-tm-nt35521s.c" "$KERNEL_APORT/0006-wcn36xx-event312.patch" <<'PY'
 import hashlib, sys
 
-apkbuild_path, driver_path = sys.argv[1], sys.argv[2]
+apkbuild_path, driver_path, patch_path = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(apkbuild_path).read()
 driver_name = "panel-oppo-a37-tm-nt35521s.c"
+patch_name = "0006-wcn36xx-event312.patch"
 
 def sub_once(old, new, what):
     global text
@@ -85,7 +87,7 @@ def sub_once(old, new, what):
 
 # 1. add the driver file to source=
 sub_once("\tpanel-oppo-a37-boe-ili9881c.c\n",
-         "\tpanel-oppo-a37-boe-ili9881c.c\n\t" + driver_name + "\n",
+         "\tpanel-oppo-a37-boe-ili9881c.c\n\t" + driver_name + "\n\t" + patch_name + "\n",
          "source= entry")
 
 # 2. add its sha512 to sha512sums=
@@ -178,6 +180,7 @@ names = [
 	# checksum lines with source entries positionally.
 	"panel-oppo-a37-boe-ili9881c.c",
 	"panel-oppo-a37-tm-nt35521s.c",
+	"0006-wcn36xx-event312.patch",
 	"linux-postmarketos-qcom-msm8916-v6.12.1-msm8916.tar.gz",
 	"config-postmarketos-qcom-msm8916.aarch64",
 	"config-postmarketos-qcom-msm8916.armv7",
