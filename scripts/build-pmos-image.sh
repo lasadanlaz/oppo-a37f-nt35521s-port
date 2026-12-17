@@ -149,6 +149,21 @@ if [ ! -f "$DISTFILES/$KERNEL_TARBALL" ]; then
 fi
 ls -lh "$DISTFILES/$KERNEL_TARBALL"
 
+# Also copy the seeded tarball into the chroots' distfiles dirs: depending
+# on the pmbootstrap version the host cache may not be bind-mounted into
+# the chroot, and abuild then re-fetches from codeload (429-prone).
+seed_chroot_distfiles() {
+	local work
+	work="$(pmbootstrap config work)"
+	for chroot in chroot_native chroot_buildroot; do
+		if [ -d "$work/$chroot" ]; then
+			sudo mkdir -p "$work/$chroot/var/cache/distfiles"
+			sudo cp -f "$DISTFILES/$KERNEL_TARBALL" "$work/$chroot/var/cache/distfiles/$KERNEL_TARBALL" || true
+		fi
+	done
+}
+seed_chroot_distfiles || true
+
 # Regenerate the kernel aport's sha512sums from the local files ourselves.
 # `pmbootstrap checksum` is unreliable here (it fails copying APKBUILD back
 # from the native chroot), and abuild verifies checksums before building.
@@ -198,6 +213,8 @@ pmbootstrap config service_manager openrc || fail_tail "pmbootstrap config servi
 # caught by the kernel build / install steps below.
 pmbootstrap checksum device-oppo-a37f linux-postmarketos-qcom-msm8916 \
 	|| echo "warning: pmbootstrap checksum failed (using existing sha512sums)" >&2
+
+seed_chroot_distfiles || true
 
 # Build the kernel explicitly first (the long pole), with one retry
 # in case a mirror hiccups - same pattern as the Cheip OS workflow.
