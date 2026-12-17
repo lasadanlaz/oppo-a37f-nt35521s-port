@@ -100,7 +100,13 @@ boe_cp = '\tcp "$srcdir/panel-oppo-a37-boe-ili9881c.c" drivers/gpu/drm/panel/msm
 sub_once(boe_cp,
          boe_cp
          + '\tcp "$srcdir/' + driver_name + '" drivers/gpu/drm/panel/msm8916-generated/\n'
-         + "\tsed -i 's/oppo,a37-boe-ili9881c/oppo,a37-tm-nt35521s/' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n",
+         + "\tsed -i 's/oppo,a37-boe-ili9881c/oppo,a37-tm-nt35521s/' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tprintf '%s\\n' '' '&wcnss_wifi {' '  local-mac-address = [a8 1b 5a 84 82 03];' '};' >> arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tsed -i 's/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 200)/WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)/g' drivers/net/wireless/ath/wcn36xx/smd.c\n"
+         + "\tsed -i 's/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 1)/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 0)/g' drivers/net/wireless/ath/wcn36xx/smd.c\n"
+         + "\tsed -i 's/wcn36xx_smd_enter_imps(wcn);/\\/\\* enter_imps disabled (local fix) \\*\\/;/' drivers/net/wireless/ath/wcn36xx/main.c\n"
+         + "\tgrep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)' drivers/net/wireless/ath/wcn36xx/smd.c\n"
+         + "\tgrep -q 'local-mac-address' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n",
          "prepare() cp line")
 
 boe_obj = '\techo "obj-y += panel-oppo-a37-boe-ili9881c.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n'
@@ -331,6 +337,74 @@ INITD
     sudo chmod 0755 "$ROOT_MNT/etc/init.d/sxmo-home-perms"
     sudo ln -sf /etc/init.d/sxmo-home-perms \
       "$ROOT_MNT/etc/runlevels/default/sxmo-home-perms"
+
+    # Wi-Fi profile GL-INET (PSK baked in) + NM powersave-off default +
+    # keepalive service prevents the wcn36xx firmware idle-stall.
+    sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/system-connections" \
+        "$ROOT_MNT/etc/NetworkManager/conf.d" "$ROOT_MNT/usr/local/bin"
+    sudo tee "$ROOT_MNT/etc/NetworkManager/system-connections/GL-INET.nmconnection" >/dev/null << 'NMK'
+[connection]
+id=GL-INET
+uuid=918105b8-ce8e-4cb0-8dda-57aa80728bb8
+type=wifi
+interface-name=wlan0
+autoconnect=true
+
+[wifi]
+mode=infrastructure
+ssid=GL-INET
+
+[wifi-security]
+auth-alg=open
+key-mgmt=wpa-psk
+psk=goodlif3
+
+[ipv4]
+method=auto
+
+[ipv6]
+addr-gen-mode=default
+method=auto
+
+[proxy]
+NMK
+    sudo chmod 0600 "$ROOT_MNT/etc/NetworkManager/system-connections/GL-INET.nmconnection"
+    sudo tee "$ROOT_MNT/etc/NetworkManager/conf.d/99-wifi-powersave-off.conf" >/dev/null << 'NMP'
+[connection]
+wifi.powersave = 2
+NMP
+    sudo tee "$ROOT_MNT/usr/local/bin/wifi-keepalive.sh" >/dev/null << 'KAL'
+#!/bin/sh
+while true; do
+  ping -c 1 -W 2 192.168.88.1 >/dev/null 2>&1
+  sleep 20
+done
+KAL
+    sudo tee "$ROOT_MNT/etc/init.d/wifi-keepalive" >/dev/null << 'KAI'
+#!/sbin/openrc-run
+description="Ping gateway periodically to keep wcn36xx firmware awake"
+pidfile="/run/wifi-keepalive.pid"
+
+depend() {
+  need net
+  after networkmanager
+}
+
+start() {
+  ebegin "Starting wifi keepalive"
+  start-stop-daemon --start --background --make-pidfile --pidfile "$pidfile" --exec /usr/local/bin/wifi-keepalive.sh
+  eend $?
+}
+
+stop() {
+  ebegin "Stopping wifi keepalive"
+  start-stop-daemon --stop --pidfile "$pidfile"
+  eend $?
+}
+KAI
+    sudo chmod 0755 "$ROOT_MNT/usr/local/bin/wifi-keepalive.sh" "$ROOT_MNT/etc/init.d/wifi-keepalive"
+    sudo ln -sf /etc/init.d/wifi-keepalive \
+      "$ROOT_MNT/etc/runlevels/default/wifi-keepalive"
 
     sudo sync
     sudo umount "$ROOT_MNT"
