@@ -21,7 +21,7 @@ PORT_CLONE="$ROOT/work/pmos-port"
 EXP="$ROOT/work/export"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 # Keep the same Termux-like CLI set as the initial console build.
-EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow"
+EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables"
 
 fail_tail() {
 	local log
@@ -89,6 +89,10 @@ def sub_once(old, new, what):
 sub_once("\tpanel-oppo-a37-boe-ili9881c.c\n",
          "\tpanel-oppo-a37-boe-ili9881c.c\n\t" + driver_name + "\n\t" + patch_name + "\n",
          "source= entry")
+
+sub_once("\t0003-wcn36xx-disable-hwcrypto-bmps.patch\n",
+         "\t0003-wcn36xx-disable-hwcrypto-bmps.patch\n\t0005-oppo-a37-otg-and-audio.patch\n",
+         "source= otg entry")
 
 # 2. add its sha512 to sha512sums=
 digest = hashlib.sha512(open(driver_path, "rb").read()).hexdigest()
@@ -187,6 +191,7 @@ names = [
 	"0001-kbuild-Add-fno-builtin-wcslen.patch",
 	"0002-oppo-a37-panel-driver.patch",
 	"0003-wcn36xx-disable-hwcrypto-bmps.patch",
+	"0005-oppo-a37-otg-and-audio.patch",
 ]
 lines = []
 for name in names:
@@ -425,6 +430,59 @@ KAI
     sudo chmod 0755 "$ROOT_MNT/usr/local/bin/wifi-keepalive.sh" "$ROOT_MNT/etc/init.d/wifi-keepalive"
     sudo ln -sf /etc/init.d/wifi-keepalive \
       "$ROOT_MNT/etc/runlevels/default/wifi-keepalive"
+
+    # Wi-Fi recovery dispatcher: reload driver+firmware after disconnects
+    # (firmware keeps stale STA context; reconnects then time out).
+    sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d"
+    sudo tee "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery" >/dev/null << 'DISP'
+#!/bin/sh
+# Reload wcn36xx + restart wcnss firmware after disconnects: the firmware
+# keeps stale STA context after the first deauth, which makes every
+# reconnect handshake time out until reload/reboot.
+[ "$1" = wlan0 ] || exit 0
+[ "$2" = disconnect ] || exit 0
+NOW=$(date +%s)
+LAST=0
+[ -f /run/wcn-recovery.last ] && LAST=$(cat /run/wcn-recovery.last)
+[ $((NOW - LAST)) -gt 60 ] || exit 0
+echo "$NOW" > /run/wcn-recovery.last
+sleep 3
+rmmod wcn36xx 2>/dev/null
+sleep 1
+echo stop > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
+sleep 2
+echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
+sleep 2
+modprobe wcn36xx 2>/dev/null
+exit 0
+DISP
+    sudo chmod 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery"
+
+    # USB network sharing Oppo -> host over the gadget link (NAT).
+    # Remove the reverse-direction default route the gadget script adds.
+    sudo sed -i '/default via 172.16.42.2/d; /nameserver 8.8.8.8/d' \
+      "$ROOT_MNT/usr/bin/setup-usb-gadget.sh" 2>/dev/null || true
+    sudo tee "$ROOT_MNT/etc/init.d/usb-nat" >/dev/null << 'NATD'
+#!/sbin/openrc-run
+description="USB NAT sharing (usb0 -> wlan0)"
+
+depend() {
+	need net
+	after networkmanager usb-gadget
+}
+
+start() {
+	ebegin "Enabling USB NAT forwarding"
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+	iptables -t nat -C POSTROUTING -s 172.16.42.0/24 -o wlan0 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 172.16.42.0/24 -o wlan0 -j MASQUERADE
+	iptables -C FORWARD -i usb0 -o wlan0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i usb0 -o wlan0 -j ACCEPT
+	iptables -C FORWARD -o usb0 -i wlan0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o usb0 -i wlan0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+	eend 0
+}
+NATD
+    sudo chmod 0755 "$ROOT_MNT/etc/init.d/usb-nat"
+    sudo ln -sf /etc/init.d/usb-nat \
+      "$ROOT_MNT/etc/runlevels/default/usb-nat"
 
     sudo sync
     sudo umount "$ROOT_MNT"

@@ -1,6 +1,6 @@
 --- a/drivers/net/wireless/ath/wcn36xx/smd.c
 +++ b/drivers/net/wireless/ath/wcn36xx/smd.c
-@@ -2853,6 +2853,79 @@
+@@ -2853,6 +2853,67 @@
  	return -ENOENT;
  }
  
@@ -10,14 +10,10 @@
 +{
 +	struct wcn36xx_hal_delete_sta_context_ind_msg *rsp_ctx = buf;
 +	struct wcn36xx_vif *vif_priv;
-+	struct wcn36xx_sta *sta_priv;
 +	struct ieee80211_vif *vif;
 +	struct ieee80211_bss_conf *bss_conf;
 +	u8 *data = buf;
-+	u8 sta_idx = 0;
-+	bool have_sta = false;
 +	size_t off;
-+	int ret;
 +
 +	/* Firmware newer than this driver's headers reports STA deletion
 +	 * as message type 312. It arrives right after every deauth, while
@@ -26,10 +22,12 @@
 +	 * station MAC sits at offset 10 from the message start).
 +	 * Handle the classic format when the size matches exactly, and
 +	 * otherwise locate our MAC or the BSS MAC inside the payload:
-+	 * tell mac80211 the connection is lost if still associated, or
-+	 * force firmware STA/BSS context deletion so the next join does
-+	 * not reuse a stale peer context (which made every reconnect
-+	 * handshake time out until reboot).
++	 * if mac80211 still thinks we are associated, tell it the
++	 * connection is lost so all STA/BSS state is freed before the
++	 * next association attempt. Deliberately do not issue delete
++	 * STA/BSS requests from here: this indication also arrives at
++	 * activation start (previous-context cleanup), where deleting
++	 * BSS state disrupted the following join/handshake.
 +	 */
 +	if (len == sizeof(*rsp_ctx))
 +		return wcn36xx_smd_delete_sta_context_ind(wcn, buf, len);
@@ -54,21 +52,11 @@
 +				wcn36xx_info("event 312: connection loss (mac at offset %zu)\n",
 +					     off);
 +				ieee80211_connection_loss(vif);
-+				return 0;
++			} else {
++				rcu_read_unlock();
++				wcn36xx_info("event 312: mac at offset %zu (not assoc, ignored)\n",
++					     off);
 +			}
-+			list_for_each_entry(sta_priv, &vif_priv->sta_list, list) {
-+				sta_idx = sta_priv->sta_index;
-+				have_sta = true;
-+				break;
-+			}
-+			rcu_read_unlock();
-+			if (have_sta) {
-+				ret = wcn36xx_smd_delete_sta(wcn, sta_idx);
-+				wcn36xx_info("event 312: delete_sta idx %u ret %d\n",
-+					     sta_idx, ret);
-+			}
-+			ret = wcn36xx_smd_delete_bss(wcn, vif);
-+			wcn36xx_info("event 312: delete_bss ret %d\n", ret);
 +			return 0;
 +		}
 +		rcu_read_unlock();
@@ -80,7 +68,7 @@
  static int wcn36xx_smd_print_reg_info_ind(struct wcn36xx *wcn,
  					  void *buf,
  					  size_t len)
-@@ -3364,6 +3437,7 @@
+@@ -3364,6 +3425,7 @@
  	case WCN36XX_HAL_OTA_TX_COMPL_IND:
  	case WCN36XX_HAL_MISSED_BEACON_IND:
  	case WCN36XX_HAL_DELETE_STA_CONTEXT_IND:
@@ -88,7 +76,7 @@
  	case WCN36XX_HAL_PRINT_REG_INFO_IND:
  	case WCN36XX_HAL_SCAN_OFFLOAD_IND:
  		msg_ind = kmalloc(struct_size(msg_ind, msg, len), GFP_ATOMIC);
-@@ -3435,6 +3509,11 @@
+@@ -3435,6 +3497,11 @@
  							   hal_ind_msg->msg,
  							   hal_ind_msg->msg_len);
  			break;
