@@ -507,6 +507,30 @@ if "Synaptics s3203" not in text:
 PY
     fi
 
+    # Grow the root filesystem to partition size on first boot (the
+    # exported rootfs image is only ~1.1G while userdata is ~11G). The
+    # TWRP installer also tries resize2fs right after writing the image;
+    # this online resize is the fallback and a no-op once full-sized.
+    sudo tee "$ROOT_MNT/etc/init.d/resize-root" >/dev/null << 'RSZ'
+#!/sbin/openrc-run
+description="Grow root filesystem to partition size (online resize after flash)"
+depend() {
+	after modules
+	before localmount
+}
+start() {
+	local dev=/dev/mmcblk0p38
+	[ -b "$dev" ] || dev=/dev/disk/by-label/pmOS_root
+	[ -b "$dev" ] || return 0
+	ebegin "Resizing root filesystem to partition size"
+	resize2fs "$dev" >>/var/log/resize-root.log 2>&1
+	eend $?
+}
+RSZ
+    sudo chmod 0755 "$ROOT_MNT/etc/init.d/resize-root"
+    sudo ln -sf /etc/init.d/resize-root \
+      "$ROOT_MNT/etc/runlevels/boot/resize-root"
+
     # Home ownership/dirs are fixed above at build time; no per-boot
     # SXMO/tinydm repair service in the console UI.
 
@@ -762,6 +786,18 @@ done
 sync
 ui_print "  -> rootfs selesai"
 
+ui_print "- Resize filesystem rootfs ke ukuran partisi..."
+if command -v resize2fs >/dev/null 2>&1; then
+  if resize2fs "$ROOT_DEV" >/tmp/pmos_resize.log 2>&1; then
+    ui_print "  -> resize ok"
+  else
+    ui_print "  ! resize2fs TWRP gagal, service resize-root akan resize saat boot pertama."
+  fi
+else
+  ui_print "  ! resize2fs tidak ada di TWRP, service resize-root akan resize saat boot pertama."
+fi
+sync
+
 ui_print "- Fix UUID di extlinux.conf..."
 BOOT_UUID=$(uuid_raw "$BOOT_DEV")
 ROOT_UUID=$(uuid_raw "$ROOT_DEV")
@@ -818,6 +854,8 @@ OPPO A37f - postmarketOS console+buffyboard (TM NT35521S panel)
    - format pmOS_boot (system) ke ext2, copy kernel/initramfs/dtb
    - tulis rootfs ke userdata (chunk ${CHUNK_MB} MB, isi zip)
    - perbarui UUID di extlinux.conf
+   - resize filesystem rootfs ke ukuran partisi userdata (otomatis;
+     kalau resize2fs TWRP gagal, diulang saat boot pertama)
    Taruh di OTG (/usb-otg/pmos-tty/), flash dari TWRP, reboot manual.
    Perkiraan 5-15 menit: JANGAN cabut OTG.
 
