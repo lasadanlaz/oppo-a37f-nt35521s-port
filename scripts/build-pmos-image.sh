@@ -347,7 +347,7 @@ def action(zone, x, y):
     elif zone == "back":
         run("wtype -s 50 -k Escape")
     elif zone == "recent":
-        run("swaymsg focus next")
+        run("killall -RTMIN wvkbd-mobintl")
 
 # resolve touchscreen node by name so eventN changes across boots don't matter
 devpath = DEV
