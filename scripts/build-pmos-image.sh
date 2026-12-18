@@ -285,7 +285,12 @@ hide-when-typing=yes
 EOF
 cat > "$FONT_OVERLAY/home/user/foot-shell.sh" << 'EOF'
 #!/bin/sh
-command -v neofetch >/dev/null 2>&1 && neofetch
+if [ -f "$HOME/.config/neofetch/nura.txt" ]; then
+  printf '\033[38;2;0;132;67m'
+  cat "$HOME/.config/neofetch/nura.txt"
+  printf '\033[0m'
+fi
+command -v neofetch >/dev/null 2>&1 && neofetch --stdout
 exec /bin/sh -l
 EOF
 cat > "$FONT_OVERLAY/home/user/vol-font.sh" << 'EOF'
@@ -386,18 +391,24 @@ while True:
         slots.setdefault(cur, {})[code] = val
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/nura.txt" << 'EOF'
-
-${c1}           ██
-${c1}          ████
-${c1}         ██████
-${c1}         ███████
-${c1}      ███   ██████
-${c1}     █████    █████
-${c1}    █████      ██ █
-${c1}   █████         ████
-${c1}  ██████ █████████████
-${c1} ███████  █████████████
-
+                 /\
+                /  \
+               /    \
+              /      \
+             /        \
+            /          \
+            \           \
+          /\ \____       \
+         /  \____ \       \
+        /       /  \       \
+       /       /    \    ___\
+      /       /      \  / ____
+     /       /        \/ /    \
+    /       / __________/      \
+   /        \ \                 \
+  /          \ \                 \
+ /           / /                  \
+/___________/ /____________________\
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/config.conf" << 'EOF'
 image_backend="ascii"
