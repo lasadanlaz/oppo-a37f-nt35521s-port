@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
-#   - UI "sxmo-de-sway" (SXMO with on-screen keyboard, larger fonts)
+#   - UI "buffyboard" (plain framebuffer console + touchscreen keyboard;
+#     i.e. pmOS console UI with on-screen keyboard, no SXMO/graphical UI)
 #   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
@@ -206,9 +207,11 @@ open(apkbuild, "w").write(text)
 print("Regenerated kernel aport sha512sums")
 PY
 
-# --- Configure the build: device + TTY-only UI ---
+# --- Configure the build: device + console UI (buffyboard keyboard) ---
 pmbootstrap config device oppo-a37f || fail_tail "pmbootstrap config device"
-pmbootstrap config ui sxmo-de-sway || fail_tail "pmbootstrap config ui"
+# buffyboard = plain framebuffer TTY console with touchscreen keyboard
+# (postmarketos-ui-buffyboard); no SXMO/Wayland graphical UI.
+pmbootstrap config ui buffyboard || fail_tail "pmbootstrap config ui"
 pmbootstrap config hostname oppo-a37f || fail_tail "pmbootstrap config hostname"
 pmbootstrap config timezone Asia/Jakarta || fail_tail "pmbootstrap config timezone"
 # The device package ships OpenRC services (usb-network-fix.initd and a
@@ -242,22 +245,13 @@ rm -rf "$EXP"
 pmbootstrap export "$EXP" || fail_tail "pmbootstrap export"
 ls -lh "$EXP"
 
-# --- Enlarge fonts (SXMO on-screen keyboard + terminal) ---
-# Mount the freshly exported rootfs and drop in SXMO/foot config. This is
-# best-effort: if loop mounting is unavailable we keep going.
+# --- Console overlay: large TTY font + keyboard maps ---
+# Mount the freshly exported rootfs and drop in consolefont/keymaps config
+# (hardware keyboard on the TTY; buffyboard provides the on-screen one).
+# This is best-effort: if loop mounting is unavailable we keep going.
 FONT_OVERLAY="$ROOT/work/font-overlay"
 rm -rf "$FONT_OVERLAY"
-mkdir -p "$FONT_OVERLAY/home/user/.config/sxmo" \
-         "$FONT_OVERLAY/home/user/.config/foot" \
-         "$FONT_OVERLAY/etc/conf.d"
-cat > "$FONT_OVERLAY/home/user/.config/sxmo/profile" << 'EOF'
-# Larger on-screen keyboard (wvkbd) for the 720p A37 panel
-export SXMO_KEYBOARD_ARGS="--fn 'Monospace 22'"
-EOF
-cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
-[main]
-font=Monospace:size=14
-EOF
+mkdir -p "$FONT_OVERLAY/etc/conf.d"
 cat > "$FONT_OVERLAY/etc/conf.d/consolefont" << 'EOF'
 consolefont="ter-v32b"
 EOF
@@ -273,11 +267,10 @@ if sudo -n true 2>/dev/null; then
     sudo cp -a "$FONT_OVERLAY/." "$ROOT_MNT/"
 
     # The pmOS default user is NOT uid 1000 on current pmbootstrap images
-    # (it is 10000, see /etc/conf.d/tinydm). Read the real uid/gid from the
-    # image's own /etc/passwd instead of guessing: if /home/user belongs to
-    # another uid, the SXMO session fails with
-    # "mkdir: cannot create directory '/home/user/.local': Permission denied"
-    # and the UI never starts.
+    # (it is 10000). Read the real uid/gid from the image's own
+    # /etc/passwd instead of guessing: if /home/user belongs to another
+    # uid, the console/SSH session fails with
+    # "mkdir: cannot create directory '/home/user/.local': Permission denied".
     USER_UID=$(awk -F: '$6=="/home/user"{print $3}' "$ROOT_MNT/etc/passwd" | head -n1)
     USER_GID=$(awk -F: '$6=="/home/user"{print $4}' "$ROOT_MNT/etc/passwd" | head -n1)
     [ -n "$USER_UID" ] || USER_UID=10000
@@ -302,11 +295,7 @@ if sudo -n true 2>/dev/null; then
         "$ROOT_MNT/home/user/.local/state" \
         "$ROOT_MNT/home/user/.config"
 
-    # tinydm autologin (and the session) must use the passwd uid.
-    if [ -f "$ROOT_MNT/etc/conf.d/tinydm" ]; then
-      sudo sed -i "s/^AUTOLOGIN_UID=.*/AUTOLOGIN_UID=$USER_UID/" \
-        "$ROOT_MNT/etc/conf.d/tinydm"
-    fi
+    # No tinydm/SXMO session in the console UI (getty login instead).
 
     # Audio needs the audio group; user is already in input/video/netdev/plugdev.
     sudo python3 - "$ROOT_MNT/etc/group" user <<'PY'
@@ -329,145 +318,21 @@ open(path, "w").write("\n".join(lines) + "\n")
 print("group membership patched" if changed else "group membership already ok")
 PY
 
-    # Belt and braces: repair ownership/dirs before the session starts, on
-    # every boot (in case the image was written with wrong ownership again).
-    sudo tee "$ROOT_MNT/etc/init.d/sxmo-home-perms" >/dev/null << 'INITD'
-#!/sbin/openrc-run
-# Keeps /home/user usable for the pmOS user before tinydm starts SXMO.
-# Guards against the "mkdir: cannot create directory '/home/user/.local':
-# Permission denied" failure that prevents SXMO from starting.
-description="Ensure SXMO user home ownership"
+    # Home ownership/dirs are fixed above at build time; no per-boot
+    # SXMO/tinydm repair service in the console UI.
 
-depend() {
-	after localmount
-	before tinydm
-}
-
-start() {
-	ebegin "Ensuring /home/user ownership"
-	uid=$(awk -F: '$6=="/home/user"{print $3}' /etc/passwd | head -n1)
-	gid=$(awk -F: '$6=="/home/user"{print $4}' /etc/passwd | head -n1)
-	[ -n "$uid" ] || uid=10000
-	[ -n "$gid" ] || gid=10000
-	mkdir -p /home/user/.cache /home/user/.local/state \
-		/home/user/.local/share /home/user/.config
-	chown "$uid:$gid" /home/user /home/user/.cache /home/user/.local \
-		/home/user/.local/state /home/user/.local/share /home/user/.config \
-		2>/dev/null
-	chmod 0755 /home/user
-	[ "$(stat -c %u /home/user 2>/dev/null)" = "$uid" ] || \
-		chown -R "$uid:$gid" /home/user
-	eend $?
-}
-INITD
-    sudo chmod 0755 "$ROOT_MNT/etc/init.d/sxmo-home-perms"
-    sudo ln -sf /etc/init.d/sxmo-home-perms \
-      "$ROOT_MNT/etc/runlevels/default/sxmo-home-perms"
-
-    # Wi-Fi profile GL-INET (PSK baked in) + NM powersave-off default +
-    # keepalive service prevents the wcn36xx firmware idle-stall.
-    sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/system-connections" \
-        "$ROOT_MNT/etc/NetworkManager/conf.d" "$ROOT_MNT/usr/local/bin"
-    sudo tee "$ROOT_MNT/etc/NetworkManager/system-connections/GL-INET.nmconnection" >/dev/null << 'NMK'
-[connection]
-id=GL-INET
-uuid=918105b8-ce8e-4cb0-8dda-57aa80728bb8
-type=wifi
-interface-name=wlan0
-autoconnect=true
-
-[wifi]
-mode=infrastructure
-ssid=GL-INET
-
-[wifi-security]
-auth-alg=open
-key-mgmt=wpa-psk
-psk=goodlif3
-
-[ipv4]
-method=auto
-
-[ipv6]
-addr-gen-mode=default
-method=auto
-
-[proxy]
-NMK
-    sudo chmod 0600 "$ROOT_MNT/etc/NetworkManager/system-connections/GL-INET.nmconnection"
-    sudo tee "$ROOT_MNT/etc/NetworkManager/conf.d/99-wifi-powersave-off.conf" >/dev/null << 'NMP'
-[connection]
-wifi.powersave = 2
-NMP
-    sudo tee "$ROOT_MNT/usr/local/bin/wifi-keepalive.sh" >/dev/null << 'KAL'
-#!/bin/sh
-while true; do
-  ping -c 1 -W 2 192.168.88.1 >/dev/null 2>&1
-  sleep 20
-done
-KAL
-    sudo tee "$ROOT_MNT/etc/init.d/wifi-keepalive" >/dev/null << 'KAI'
-#!/sbin/openrc-run
-description="Ping gateway periodically to keep wcn36xx firmware awake"
-pidfile="/run/wifi-keepalive.pid"
-
-depend() {
-  need net
-  after networkmanager
-}
-
-start() {
-  ebegin "Starting wifi keepalive"
-  start-stop-daemon --start --background --make-pidfile --pidfile "$pidfile" --exec /usr/local/bin/wifi-keepalive.sh
-  eend $?
-}
-
-stop() {
-  ebegin "Stopping wifi keepalive"
-  start-stop-daemon --stop --pidfile "$pidfile"
-  eend $?
-}
-KAI
-    sudo chmod 0755 "$ROOT_MNT/usr/local/bin/wifi-keepalive.sh" "$ROOT_MNT/etc/init.d/wifi-keepalive"
-    sudo ln -sf /etc/init.d/wifi-keepalive \
-      "$ROOT_MNT/etc/runlevels/default/wifi-keepalive"
-
-    # Wi-Fi recovery dispatcher: reload driver+firmware after disconnects
-    # (firmware keeps stale STA context; reconnects then time out).
-    sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d"
-    sudo tee "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery" >/dev/null << 'DISP'
-#!/bin/sh
-# Reload wcn36xx + restart wcnss firmware after genuine connection drops:
-# the firmware keeps stale STA context after the first deauth, which makes
-# every reconnect handshake time out until reload/reboot. Activation-time
-# disconnect churn (never-yet-connected) is ignored via connect tracking.
-[ "$1" = wlan0 ] || exit 0
-case "$2" in
-  connect)
-    date +%s > /run/wcn-last-connect
-    ;;
-  disconnect)
-    [ -f /run/wcn-last-connect ] || exit 0
-    NOW=$(date +%s)
-    LASTC=$(cat /run/wcn-last-connect)
-    LASTR=0
-    [ -f /run/wcn-recovery.last ] && LASTR=$(cat /run/wcn-recovery.last)
-    [ $((NOW - LASTC)) -gt 120 ] || exit 0
-    [ $((NOW - LASTR)) -gt 120 ] || exit 0
-    echo "$NOW" > /run/wcn-recovery.last
-    sleep 3
-    rmmod wcn36xx 2>/dev/null
-    sleep 1
-    echo stop > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-    sleep 2
-    echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-    sleep 2
-    modprobe wcn36xx 2>/dev/null
-    ;;
-esac
-exit 0
-DISP
-    sudo chmod 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery"
+    # Wi-Fi userspace settings intentionally omitted: the previous baked
+    # GL-INET profile, NM powersave-off default, wifi-keepalive service
+    # and wcn-recovery dispatcher did not work, so all of it is removed
+    # and stock NetworkManager defaults apply. Networks are configured
+    # manually after flashing (nmcli/nmtui on the console or over USB).
+    # Also drop the device package's own NM Wi-Fi tweaks shipped in
+    # the image (MAC cloning/randomization and PMF overrides).
+    sudo rm -f "$ROOT_MNT/etc/NetworkManager/conf.d/mac.conf" \
+      "$ROOT_MNT/etc/NetworkManager/conf.d/disable-pmf.conf" \
+      "$ROOT_MNT/etc/NetworkManager/conf.d/70-wifi-mac.conf" \
+      "$ROOT_MNT/etc/NetworkManager/conf.d/99-wifi-powersave-off.conf" \
+      2>/dev/null || true
 
     # USB network sharing Oppo -> host over the gadget link (NAT).
     # Remove the reverse-direction default route the gadget script adds.
@@ -529,12 +394,12 @@ NATD
 
     sudo sync
     sudo umount "$ROOT_MNT"
-    echo "Font overlay + ownership/runtime fixes applied to rootfs"
+    echo "Console overlay + ownership/runtime fixes applied to rootfs"
   else
-    echo "warning: could not mount rootfs for font overlay (skipping)" >&2
+    echo "warning: could not mount rootfs for console overlay (skipping)" >&2
   fi
 else
-  echo "warning: no passwordless sudo, skipping font overlay" >&2
+  echo "warning: no passwordless sudo, skipping console overlay" >&2
 fi
 
 # --- Collect outputs + assemble flashable zips ---
@@ -571,7 +436,7 @@ echo "rootfs split into $N_CHUNKS chunks of ${CHUNK_MB} MiB"
 
 cat > "$AIO_STAGE/META-INF/com/google/android/update-binary" << 'UB'
 #!/sbin/sh
-# AIO installer for OPPO A37f pmOS (SXMO): lk2nd + pmOS_boot + rootfs.
+# AIO installer for OPPO A37f pmOS (console): lk2nd + pmOS_boot + rootfs.
 # No reboot is issued on purpose: reboot manually when the script finishes.
 OUTFD=$2
 ZIPFILE=$3
@@ -600,7 +465,7 @@ uuid_raw() {
 }
 
 ui_print "========================================"
-ui_print "  OPPO A37f pmOS SXMO - AIO flash      "
+ui_print "  OPPO A37f pmOS console - AIO flash    "
 ui_print "  (boot + rootfs dalam 1 zip)          "
 ui_print "========================================"
 
@@ -689,7 +554,7 @@ ui_print ""
 ui_print "========================================"
 ui_print " Selesai. TIDAK reboot otomatis.       "
 ui_print " 1. Reboot -> System                   "
-ui_print " 2. Keyboard: Volume Down / swipe bawah"
+ui_print " 2. Keyboard: buffyboard di layar      "
 ui_print "========================================"
 ui_print "TWRP 'Failed to mount /data' = normal."
 exit 0
@@ -698,7 +563,7 @@ sed -i "s/__CHUNK_MB__/$CHUNK_MB/; s/__N_CHUNKS__/$N_CHUNKS/" \
   "$AIO_STAGE/META-INF/com/google/android/update-binary"
 chmod +x "$AIO_STAGE/META-INF/com/google/android/update-binary"
 
-(cd "$AIO_STAGE" && zip -q -r -6 "$OUT/pmos-oppo-a37f-sxmo-flash.zip" \
+(cd "$AIO_STAGE" && zip -q -r -6 "$OUT/pmos-oppo-a37f-console-flash.zip" \
   META-INF lk2nd.img pmos_boot rootfs)
 # Free the ~1.8 GB of chunks again: no point keeping them for the upload.
 rm -rf "$AIO_STAGE/rootfs"
@@ -715,10 +580,10 @@ chmod +x "$UUID_STAGE/META-INF/com/google/android/update-binary"
 (cd "$UUID_STAGE" && zip -q -r -9 "$OUT/pmos-oppo-a37f-fix-uuid.zip" META-INF)
 
 cat > "$OUT/FLASH-README.txt" << README
-OPPO A37f - postmarketOS SXMO (TM NT35521S panel)
+OPPO A37f - postmarketOS console+buffyboard (TM NT35521S panel)
 =================================================
 
-1) pmos-oppo-a37f-sxmo-flash.zip  (installer + rootfs, 1 zip)
+1) pmos-oppo-a37f-console-flash.zip  (installer + rootfs, 1 zip)
    - flash lk2nd ke partisi boot
    - format pmOS_boot (system) ke ext2, copy kernel/initramfs/dtb
    - tulis rootfs ke userdata (chunk ${CHUNK_MB} MB, isi zip)
@@ -732,17 +597,17 @@ OPPO A37f - postmarketOS SXMO (TM NT35521S panel)
    Tidak menulis apa pun selain extlinux.conf.
 
 Login : user / $PMOS_PASSWORD
-Keyboard SXMO : tombol Volume Down, atau swipe dari tepi bawah ke atas
-Menu aplikasi : swipe dari tepi atas ke bawah
+Keyboard layar: buffyboard di bagian bawah layar console
+Login utama  : SSH lewat USB (172.16.42.1) atau console lokal
 
 Catatan: pesan TWRP "Failed to mount '/data'" normal - abaikan.
 README
 
-(cd "$OUT" && sha256sum pmos-oppo-a37f-sxmo-flash.zip \
+(cd "$OUT" && sha256sum pmos-oppo-a37f-console-flash.zip \
   pmos-oppo-a37f-fix-uuid.zip > SHA256SUMS)
 
 echo "Done. Artifacts in $OUT:"
 ls -lh "$OUT"
-echo "Flash order: pmos-oppo-a37f-sxmo-flash.zip -> reboot manual."
+echo "Flash order: pmos-oppo-a37f-console-flash.zip -> reboot manual."
 echo "Only if boot complains about the root UUID: pmos-oppo-a37f-fix-uuid.zip."
 echo "User login: user / $PMOS_PASSWORD (uid is taken from /etc/passwd)."
