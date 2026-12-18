@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
-#   - UI "buffyboard" (plain framebuffer console + touchscreen keyboard;
-#     i.e. pmOS console UI with on-screen keyboard, no SXMO/graphical UI)
+#   - UI "buffyboard" for getty/login, plus autostart Sway+foot terminal
+#     fullscreen (wvkbd keyboard, lisgd swipe gestures, volume-key font
+#     size) after login - Termux-like terminal, no SXMO desktop
 #   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
@@ -22,7 +23,7 @@ PORT_CLONE="$ROOT/work/pmos-port"
 EXP="$ROOT/work/export"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 # Keep the same Termux-like CLI set as the initial console build.
-EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables"
+EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,lisgd,font-dejavu,grim"
 
 fail_tail() {
 	local log
@@ -251,7 +252,9 @@ ls -lh "$EXP"
 # This is best-effort: if loop mounting is unavailable we keep going.
 FONT_OVERLAY="$ROOT/work/font-overlay"
 rm -rf "$FONT_OVERLAY"
-mkdir -p "$FONT_OVERLAY/etc/conf.d"
+mkdir -p "$FONT_OVERLAY/etc/conf.d" \
+         "$FONT_OVERLAY/home/user/.config/sway" \
+         "$FONT_OVERLAY/home/user/.config/foot"
 cat > "$FONT_OVERLAY/etc/conf.d/consolefont" << 'EOF'
 consolefont="/usr/share/consolefonts/ter-v32b.psf.gz"
 EOF
@@ -260,6 +263,59 @@ keymap="us"
 windowkeys="YES"
 extended_keymaps=""
 EOF
+cat > "$FONT_OVERLAY/home/user/.config/sway/config" << 'EOF'
+output * bg #000000 solid_color
+input * xkb_layout us
+input "0:0:buffyboard" events disabled
+font pango:DejaVu Sans Mono 10
+exec wvkbd-mobintl
+exec foot
+for_window [app_id="foot"] fullscreen enable
+bindsym XF86AudioLowerVolume exec ~/vol-font.sh down
+bindsym XF86AudioRaiseVolume exec ~/vol-font.sh up
+exec ~/lisgd-start.sh
+EOF
+cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
+[main]
+font=DejaVu Sans Mono:size=9
+shell=/home/user/foot-shell.sh
+[mouse]
+hide-when-typing=yes
+EOF
+cat > "$FONT_OVERLAY/home/user/foot-shell.sh" << 'EOF'
+#!/bin/sh
+command -v neofetch >/dev/null 2>&1 && neofetch
+exec /bin/sh -l
+EOF
+cat > "$FONT_OVERLAY/home/user/vol-font.sh" << 'EOF'
+#!/bin/sh
+[ -z "$XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
+[ -z "$WAYLAND_DISPLAY" ] && export WAYLAND_DISPLAY=wayland-1
+case "$1" in
+  up)   wtype -s 50 -M ctrl -P plus -p plus -m ctrl ;;
+  down) wtype -s 50 -M ctrl -P minus -p minus -m ctrl ;;
+esac
+EOF
+cat > "$FONT_OVERLAY/home/user/lisgd-start.sh" << 'EOF'
+#!/bin/sh
+pkill -x lisgd 2>/dev/null
+sleep 0.2
+DEV=$(awk '/^N: Name="Synaptics/{getline; print}' /proc/bus/input/devices | sed -n 's/.*\(event[0-9]*\).*/\/dev\/input\/\1/p' | head -1)
+[ -z "$DEV" ] && DEV=/dev/input/event2
+exec lisgd -d "$DEV" -t 60 -m 1000 \
+  -g "1,DU,B,*,R,killall -USR2 wvkbd-mobintl" \
+  -g "1,UD,B,*,R,killall -USR1 wvkbd-mobintl"
+EOF
+cat > "$FONT_OVERLAY/home/user/.ashrc" << 'EOF'
+PS1='\[\033[01;32m\]\u@\h\[\033[01;34m\]:\w\[\033[01;33m\]\$\[\033[00m\] '
+EOF
+cat > "$FONT_OVERLAY/home/user/.profile" << 'EOF'
+export ENV="$HOME/.ashrc"
+EOF
+chmod 0755 \
+  "$FONT_OVERLAY/home/user/foot-shell.sh" \
+  "$FONT_OVERLAY/home/user/vol-font.sh" \
+  "$FONT_OVERLAY/home/user/lisgd-start.sh"
 if sudo -n true 2>/dev/null; then
   ROOT_MNT="$ROOT/work/rootfs-mnt"
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
@@ -301,7 +357,7 @@ if sudo -n true 2>/dev/null; then
     sudo python3 - "$ROOT_MNT/etc/group" user <<'PY'
 import sys
 path, user = sys.argv[1], sys.argv[2]
-groups = ("audio", "input", "video", "netdev", "plugdev", "wheel")
+groups = ("audio", "input", "video", "netdev", "plugdev", "wheel", "seat")
 lines = open(path).read().splitlines()
 changed = False
 for i, line in enumerate(lines):
@@ -353,6 +409,29 @@ PY
 
     # Home ownership/dirs are fixed above at build time; no per-boot
     # SXMO/tinydm repair service in the console UI.
+
+    # Graphical terminal autostart: seatd + tinydm (autologin sway session
+    # with the user config above: fullscreen foot + wvkbd + lisgd).
+    # Buffyboard stays enabled for the getty login that precedes it; sway
+    # ignores its uinput keyboard via the input config above.
+    sudo install -d -m 0755 "$ROOT_MNT/etc/tinydm.d/env-wayland.d" \
+      "$ROOT_MNT/var/lib/tinydm"
+    sudo tee "$ROOT_MNT/etc/tinydm.d/env-wayland.d/10-xdg-runtime.sh" >/dev/null << 'XDGSH'
+export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+XDGSH
+    sudo chmod 0644 "$ROOT_MNT/etc/tinydm.d/env-wayland.d/10-xdg-runtime.sh"
+    sudo ln -sf /usr/share/wayland-sessions/sway.desktop \
+      "$ROOT_MNT/var/lib/tinydm/default-session.desktop"
+    if [ -f "$ROOT_MNT/etc/init.d/seatd" ]; then
+      sudo ln -sf /etc/init.d/seatd \
+        "$ROOT_MNT/etc/runlevels/default/seatd"
+    fi
+    if [ -f "$ROOT_MNT/etc/init.d/tinydm" ]; then
+      sudo ln -sf /etc/init.d/tinydm \
+        "$ROOT_MNT/etc/runlevels/default/tinydm"
+    fi
 
     # Wi-Fi userspace settings intentionally omitted: the previous baked
     # GL-INET profile, NM powersave-off default, wifi-keepalive service
