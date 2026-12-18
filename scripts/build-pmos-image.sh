@@ -274,7 +274,7 @@ exec foot
 for_window [app_id="foot"] fullscreen enable
 bindsym XF86AudioLowerVolume exec ~/vol-font.sh down
 bindsym XF86AudioRaiseVolume exec ~/vol-font.sh up
-bindsym XF86PowerOff exec swaymsg "output * power toggle"
+bindsym XF86PowerOff exec ~/screen-toggle.sh
 exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
@@ -297,6 +297,25 @@ case "$1" in
   up)   wtype -s 50 -M ctrl -P plus -p plus -m ctrl ;;
   down) wtype -s 50 -M ctrl -P minus -p minus -m ctrl ;;
 esac
+EOF
+cat > "$FONT_OVERLAY/home/user/screen-toggle.sh" << 'EOF'
+#!/bin/sh
+[ -z "$XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
+SOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1)
+[ -n "$SOCK" ] && export SWAYSOCK="$SOCK"
+cur=$(swaymsg -t get_outputs 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d[0].get("power", True)).lower())' 2>/dev/null)
+if [ "$cur" = "true" ]; then
+  swaymsg "output DSI-1 power off" >/dev/null 2>&1
+else
+  swaymsg "output DSI-1 power on" >/dev/null 2>&1
+  sleep 1
+  now=$(swaymsg -t get_outputs 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d[0].get("power", True)).lower())' 2>/dev/null)
+  if [ "$now" != "true" ]; then
+    swaymsg "output DSI-1 power on" >/dev/null 2>&1
+    sleep 1
+    swaymsg reload >/dev/null 2>&1
+  fi
+fi
 EOF
 cat > "$FONT_OVERLAY/home/user/.ashrc" << 'EOF'
 PS1='\[\033[01;32m\]\u@\h\[\033[01;34m\]:\w\[\033[01;33m\]\$\[\033[00m\] '
@@ -416,7 +435,8 @@ ascii_colors=(29 29 29 29 29 29 29)
 EOF
 chmod 0755 \
   "$FONT_OVERLAY/home/user/foot-shell.sh" \
-  "$FONT_OVERLAY/home/user/vol-font.sh"
+  "$FONT_OVERLAY/home/user/vol-font.sh" \
+  "$FONT_OVERLAY/home/user/screen-toggle.sh"
 if sudo -n true 2>/dev/null; then
   ROOT_MNT="$ROOT/work/rootfs-mnt"
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
