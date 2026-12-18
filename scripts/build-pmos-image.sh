@@ -278,7 +278,7 @@ exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
 [main]
-font=DejaVu Sans Mono:size=9
+font=DejaVu Sans Mono:size=7
 shell=/home/user/foot-shell.sh
 [mouse]
 hide-when-typing=yes
@@ -388,17 +388,24 @@ EOF
 # NOTE: last art line ends in backslash+space on purpose (stops neofetch
 # from printing a literal reset-code artifact after it).
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/nura.txt" << 'EOF'
-
-${c1}           ██
-${c1}          ████
-${c1}         ██████
-${c1}         ███████
-${c1}      ███   ██████
-${c1}     █████    █████
-${c1}    █████      ██ █
-${c1}   █████         ████
-${c1}  ██████ █████████████
-${c1} ███████  █████████████
+${c1}                 ██
+${c1}                ████
+${c1}               ██████
+${c1}              ████████
+${c1}             ██████████
+${c1}            ████████████
+${c1}            █████████████
+${c1}          ████████████████
+${c1}         ██████████████████
+${c1}        █████████  █████████
+${c1}       █████████    █████████
+${c1}      █████████      █████████
+${c1}     █████████        █████████
+${c1}    ████████████████████████████
+${c1}   ██████████████████████████████
+${c1}  ████████████████████████████████
+${c1} ██████████████████████████████████
+${c1}█████████████ ██████████████████████
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/config.conf" << 'EOF'
 image_backend="ascii"
