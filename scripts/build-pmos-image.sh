@@ -90,9 +90,6 @@ sub_once("\tpanel-oppo-a37-boe-ili9881c.c\n",
          "\tpanel-oppo-a37-boe-ili9881c.c\n\t" + driver_name + "\n\t" + patch_name + "\n",
          "source= entry")
 
-sub_once("\t0003-wcn36xx-disable-hwcrypto-bmps.patch\n",
-         "\t0003-wcn36xx-disable-hwcrypto-bmps.patch\n\t0005-oppo-a37-otg-and-audio.patch\n",
-         "source= otg entry")
 
 # 2. add its sha512 to sha512sums=
 digest = hashlib.sha512(open(driver_path, "rb").read()).hexdigest()
@@ -112,7 +109,11 @@ sub_once(boe_cp,
          + "\tsed -i 's/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 1)/WCN36XX_CFG_VAL(ENABLE_DYNAMIC_WMMPS, 0)/g' drivers/net/wireless/ath/wcn36xx/smd.c\n"
          + "\tsed -i 's/wcn36xx_smd_enter_imps(wcn);/\\/\\* enter_imps disabled (local fix) \\*\\/;/' drivers/net/wireless/ath/wcn36xx/main.c\n"
          + "\tgrep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)' drivers/net/wireless/ath/wcn36xx/smd.c\n"
-         + "\tgrep -q 'local-mac-address' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n",
+         + "\tgrep -q 'local-mac-address' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tprintf '%s\\n' '' '&tlmm {' '    usb_id_default: usb-id-default-state {' '        pins = \"gpio110\";' '        function = \"gpio\";' '        drive-strength = <8>;' '        bias-pull-up;' '    };' '};' '' '&usb {' '    dr_mode = \"otg\";' '    extcon = <&pm8916_usbin>, <&usb_id>;' '};' '' '&usb_hs_phy {' '    extcon = <&pm8916_usbin>;' '};' '' '/ {' '    usb_id: usb-id {' '        compatible = \"linux,extcon-usb-gpio\";' '        id-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;' '        pinctrl-names = \"default\";' '        pinctrl-0 = <&usb_id_default>;' '    };' '};' >> arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tscripts/config --enable CONFIG_EXTCON_USB_GPIO --enable CONFIG_USB_CHIPIDEA_HOST --enable CONFIG_USB_CHIPIDEA_UDC --enable CONFIG_USB_ROLE_SWITCH\n"
+         + "\tgrep -q 'extcon = <&pm8916_usbin>, <&usb_id>' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tgrep -q 'CONFIG_EXTCON_USB_GPIO=y' .config\n",
          "prepare() cp line")
 
 boe_obj = '\techo "obj-y += panel-oppo-a37-boe-ili9881c.o" >> drivers/gpu/drm/panel/msm8916-generated/Makefile\n'
@@ -191,7 +192,6 @@ names = [
 	"0001-kbuild-Add-fno-builtin-wcslen.patch",
 	"0002-oppo-a37-panel-driver.patch",
 	"0003-wcn36xx-disable-hwcrypto-bmps.patch",
-	"0005-oppo-a37-otg-and-audio.patch",
 ]
 lines = []
 for name in names:
@@ -436,24 +436,34 @@ KAI
     sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d"
     sudo tee "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery" >/dev/null << 'DISP'
 #!/bin/sh
-# Reload wcn36xx + restart wcnss firmware after disconnects: the firmware
-# keeps stale STA context after the first deauth, which makes every
-# reconnect handshake time out until reload/reboot.
+# Reload wcn36xx + restart wcnss firmware after genuine connection drops:
+# the firmware keeps stale STA context after the first deauth, which makes
+# every reconnect handshake time out until reload/reboot. Activation-time
+# disconnect churn (never-yet-connected) is ignored via connect tracking.
 [ "$1" = wlan0 ] || exit 0
-[ "$2" = disconnect ] || exit 0
-NOW=$(date +%s)
-LAST=0
-[ -f /run/wcn-recovery.last ] && LAST=$(cat /run/wcn-recovery.last)
-[ $((NOW - LAST)) -gt 60 ] || exit 0
-echo "$NOW" > /run/wcn-recovery.last
-sleep 3
-rmmod wcn36xx 2>/dev/null
-sleep 1
-echo stop > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-sleep 2
-echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-sleep 2
-modprobe wcn36xx 2>/dev/null
+case "$2" in
+  connect)
+    date +%s > /run/wcn-last-connect
+    ;;
+  disconnect)
+    [ -f /run/wcn-last-connect ] || exit 0
+    NOW=$(date +%s)
+    LASTC=$(cat /run/wcn-last-connect)
+    LASTR=0
+    [ -f /run/wcn-recovery.last ] && LASTR=$(cat /run/wcn-recovery.last)
+    [ $((NOW - LASTC)) -gt 120 ] || exit 0
+    [ $((NOW - LASTR)) -gt 120 ] || exit 0
+    echo "$NOW" > /run/wcn-recovery.last
+    sleep 3
+    rmmod wcn36xx 2>/dev/null
+    sleep 1
+    echo stop > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
+    sleep 2
+    echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
+    sleep 2
+    modprobe wcn36xx 2>/dev/null
+    ;;
+esac
 exit 0
 DISP
     sudo chmod 0755 "$ROOT_MNT/etc/NetworkManager/dispatcher.d/99-wcn-recovery"
