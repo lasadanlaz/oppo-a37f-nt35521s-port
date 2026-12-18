@@ -289,6 +289,67 @@ cat > "$FONT_OVERLAY/home/user/foot-shell.sh" << 'EOF'
 command -v neofetch >/dev/null 2>&1 && neofetch
 exec /bin/sh -l
 EOF
+cat > "$FONT_OVERLAY/home/user/.config/neofetch/fetch-ssh.py" << 'EOF'
+#!/usr/bin/env python3
+import os, re, shutil, subprocess, sys
+
+home = os.path.expanduser("~")
+art_path = os.path.join(home, ".config/neofetch/nura.txt")
+try:
+    rows = [r.replace("${c1}", "").rstrip() for r in open(art_path).read().splitlines()]
+except Exception:
+    sys.exit(0)
+try:
+    out = subprocess.run(["neofetch", "--stdout"], capture_output=True, text=True, timeout=20).stdout
+except Exception:
+    sys.exit(0)
+specs = [ln.rstrip() for ln in out.splitlines() if ln.strip() != ""]
+# --stdout omits WM/Terminal without a GUI session env; add them to match foot.
+if not any(s.startswith("WM:") for s in specs):
+    specs.append("WM: sway")
+if not any(s.startswith("Terminal:") for s in specs):
+    specs.append("Terminal: ssh")
+_order = ["OS:", "Host:", "Kernel:", "Uptime:", "Packages:", "Shell:", "Resolution:", "WM:", "Terminal:", "CPU:", "Memory:"]
+specs = [specs[0], specs[1]] + [next((s for s in specs if s.startswith(k)), None) for k in _order]
+specs = [s for s in specs if s]
+GREEN = "\033[1;38;2;0;132;67m"
+RESET = "\033[0m"
+width = shutil.get_terminal_size((80, 24)).columns
+art_w = max((len(r) for r in rows), default=0)
+avail = width - art_w - 2
+
+def fmt_spec(ln):
+    if ": " in ln:
+        k, v = ln.split(": ", 1)
+        return f"\033[1m{k}:{RESET} {v}"
+    return ln
+
+def short_spec(ln):
+    ln = ln.replace(" aarch64", "")
+    ln = re.sub(r"^Uptime: (\d+) hours?, (\d+) mins$", r"Uptime: \1h\2m", ln)
+    ln = re.sub(r"^Uptime: (\d+) mins$", r"Uptime: \1m", ln)
+    ln = re.sub(r"^Packages: (\d+) \(apk\)$", r"Packages: \1", ln)
+    ln = re.sub(r"^Kernel: (\S+)-.*$", r"Kernel: \1", ln)
+    ln = re.sub(r"^Memory: (\d+)MiB / (\d+)MiB$", r"Memory: \1/\2MiB", ln)
+    ln = re.sub(r"^Terminal: .*", "Terminal: ssh", ln)
+    return ln
+
+if avail >= 15:
+    full = avail >= 24
+    for i in range(max(len(rows), len(specs))):
+        left = rows[i] if i < len(rows) else ""
+        right = specs[i] if i < len(specs) else ""
+        if not full and right:
+            right = short_spec(right)[:avail]
+        if left:
+            sys.stdout.write(f"{GREEN}{left.ljust(art_w)}{RESET}  {fmt_spec(right)}\n" if right else f"{GREEN}{left}{RESET}\n")
+        elif right:
+            sys.stdout.write(f"{' ' * art_w}   {fmt_spec(right)}\n")
+else:
+    sys.stdout.write(GREEN + "\n".join(rows) + "\n" + RESET)
+    for ln in specs:
+        sys.stdout.write(fmt_spec(ln) + "\n")
+EOF
 cat > "$FONT_OVERLAY/home/user/vol-font.sh" << 'EOF'
 #!/bin/sh
 [ -z "$XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
@@ -436,7 +497,8 @@ EOF
 chmod 0755 \
   "$FONT_OVERLAY/home/user/foot-shell.sh" \
   "$FONT_OVERLAY/home/user/vol-font.sh" \
-  "$FONT_OVERLAY/home/user/screen-toggle.sh"
+  "$FONT_OVERLAY/home/user/screen-toggle.sh" \
+  "$FONT_OVERLAY/home/user/.config/neofetch/fetch-ssh.py"
 if sudo -n true 2>/dev/null; then
   ROOT_MNT="$ROOT/work/rootfs-mnt"
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
@@ -578,12 +640,12 @@ XDGSH
         "$ROOT_MNT/etc/runlevels/default/tinydm"
     fi
 
-    # Fetch banner on the built-in VT console too (login shells on
-    # tty1-6, TERM=linux only; foot and SSH sessions unaffected).
+    # Fetch on login shells: VT console (TERM=linux, stacked) and SSH
+    # sessions (side-by-side via fetch-ssh.py); after auth only.
     sudo tee "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh" >/dev/null << 'FETCHSH'
 # Nura fetch on login shells:
 # - VT console (TERM=linux): stacked banner + specs (narrow console)
-# - SSH sessions (SSH_CONNECTION set): side-by-side neofetch like foot
+# - SSH sessions (SSH_CONNECTION set): side-by-side like foot, width-adaptive
 # Runs only after successful login (sourced by the login shell); the
 # sshd password prompt before authentication is unaffected.
 # Foot sessions (TERM=foot*) are unaffected - foot-shell.sh handles those.
@@ -597,10 +659,11 @@ if [ "${TERM:-}" = "linux" ]; then
   command -v neofetch >/dev/null 2>&1 && neofetch --stdout
   unset _nura_art
 elif [ -n "${SSH_CONNECTION:-}" ]; then
-  command -v neofetch >/dev/null 2>&1 && neofetch
+  [ -f "$HOME/.config/neofetch/fetch-ssh.py" ] && python3 "$HOME/.config/neofetch/fetch-ssh.py"
 fi
 FETCHSH
     sudo chmod 0644 "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh"
+    sudo truncate -s 0 "$ROOT_MNT/etc/motd"
 
     # Wi-Fi userspace settings intentionally omitted: the previous baked
     # GL-INET profile, NM powersave-off default, wifi-keepalive service
