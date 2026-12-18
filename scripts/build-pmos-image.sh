@@ -111,7 +111,8 @@ sub_once(boe_cp,
          + "\tgrep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)' drivers/net/wireless/ath/wcn36xx/smd.c\n"
          + "\tgrep -q 'local-mac-address' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
          + "\tprintf '%s\\n' '' '&tlmm {' '    usb_id_default: usb-id-default-state {' '        pins = \"gpio110\";' '        function = \"gpio\";' '        drive-strength = <8>;' '        bias-pull-up;' '    };' '};' '' '&usb {' '    dr_mode = \"otg\";' '    extcon = <&pm8916_usbin>, <&usb_id>;' '};' '' '&usb_hs_phy {' '    extcon = <&pm8916_usbin>;' '};' '' '/ {' '    usb_id: usb-id {' '        compatible = \"linux,extcon-usb-gpio\";' '        id-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;' '        pinctrl-names = \"default\";' '        pinctrl-0 = <&usb_id_default>;' '    };' '};' >> arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
-         + "\tscripts/config --enable CONFIG_EXTCON_USB_GPIO --enable CONFIG_USB_CHIPIDEA_HOST --enable CONFIG_USB_CHIPIDEA_UDC --enable CONFIG_USB_ROLE_SWITCH\n"
+         + "\tsed -i 's/^# CONFIG_EXTCON_USB_GPIO is not set/CONFIG_EXTCON_USB_GPIO=y/; s/^CONFIG_EXTCON_USB_GPIO=m/CONFIG_EXTCON_USB_GPIO=y/' .config\n"
+         + "\tgrep -q '^CONFIG_EXTCON_USB_GPIO=y' .config || echo 'CONFIG_EXTCON_USB_GPIO=y' >> .config\n"
          + "\tgrep -q 'extcon = <&pm8916_usbin>, <&usb_id>' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
          + "\tgrep -q 'CONFIG_EXTCON_USB_GPIO=y' .config\n",
          "prepare() cp line")
