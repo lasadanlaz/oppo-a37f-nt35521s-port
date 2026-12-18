@@ -581,8 +581,12 @@ XDGSH
     # Fetch banner on the built-in VT console too (login shells on
     # tty1-6, TERM=linux only; foot and SSH sessions unaffected).
     sudo tee "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh" >/dev/null << 'FETCHSH'
-# Nura fetch for the built-in VT console (login shells on tty1-6).
-# TERM=linux only: foot (TERM=foot*) and SSH sessions are unaffected.
+# Nura fetch on login shells:
+# - VT console (TERM=linux): stacked banner + specs (narrow console)
+# - SSH sessions (SSH_CONNECTION set): side-by-side neofetch like foot
+# Runs only after successful login (sourced by the login shell); the
+# sshd password prompt before authentication is unaffected.
+# Foot sessions (TERM=foot*) are unaffected - foot-shell.sh handles those.
 if [ "${TERM:-}" = "linux" ]; then
   _nura_art="$HOME/.config/neofetch/nura.txt"
   if [ -f "$_nura_art" ]; then
@@ -592,6 +596,8 @@ if [ "${TERM:-}" = "linux" ]; then
   fi
   command -v neofetch >/dev/null 2>&1 && neofetch --stdout
   unset _nura_art
+elif [ -n "${SSH_CONNECTION:-}" ]; then
+  command -v neofetch >/dev/null 2>&1 && neofetch
 fi
 FETCHSH
     sudo chmod 0644 "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh"
