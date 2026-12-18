@@ -388,24 +388,24 @@ EOF
 # NOTE: last art line ends in backslash+space on purpose (stops neofetch
 # from printing a literal reset-code artifact after it).
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/nura.txt" << 'EOF'
-${c1}                 ██
-${c1}                ████
-${c1}               ██████
-${c1}              ████████
-${c1}             ██████████
-${c1}            ████████████
-${c1}            █████████████
-${c1}          ████████████████
-${c1}         ██████████████████
-${c1}        █████████  █████████
-${c1}       █████████    █████████
-${c1}      █████████      █████████
-${c1}     █████████        █████████
-${c1}    ████████████████████████████
-${c1}   ██████████████████████████████
-${c1}  ████████████████████████████████
-${c1} ██████████████████████████████████
-${c1}█████████████ ██████████████████████
+${c1}                 /\
+${c1}                /  \
+${c1}               /    \
+${c1}              /      \
+${c1}             /        \
+${c1}            /          \
+${c1}            \           \
+${c1}          /\ \____       \
+${c1}         /  \____ \       \
+${c1}        /       /  \       \
+${c1}       /       /    \    ___\
+${c1}      /       /      \  / ____
+${c1}     /       /        \/ /    \
+${c1}    /       / __________/      \
+${c1}   /        \ \                 \
+${c1}  /          \ \                 \
+${c1} /           / /                  \
+${c1}/___________/ /____________________\ 
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/config.conf" << 'EOF'
 image_backend="ascii"
@@ -532,6 +532,24 @@ XDGSH
       sudo ln -sf /etc/init.d/tinydm \
         "$ROOT_MNT/etc/runlevels/default/tinydm"
     fi
+
+    # Fetch banner on the built-in VT console too (login shells on
+    # tty1-6, TERM=linux only; foot and SSH sessions unaffected).
+    sudo tee "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh" >/dev/null << 'FETCHSH'
+# Nura fetch for the built-in VT console (login shells on tty1-6).
+# TERM=linux only: foot (TERM=foot*) and SSH sessions are unaffected.
+if [ "${TERM:-}" = "linux" ]; then
+  _nura_art="$HOME/.config/neofetch/nura.txt"
+  if [ -f "$_nura_art" ]; then
+    printf '\033[38;2;0;132;67m'
+    sed 's/\${c1}//g' "$_nura_art"
+    printf '\033[0m'
+  fi
+  command -v neofetch >/dev/null 2>&1 && neofetch --stdout
+  unset _nura_art
+fi
+FETCHSH
+    sudo chmod 0644 "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh"
 
     # Wi-Fi userspace settings intentionally omitted: the previous baked
     # GL-INET profile, NM powersave-off default, wifi-keepalive service
