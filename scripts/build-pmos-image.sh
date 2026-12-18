@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build a full postmarketOS image for the OPPO A37 (oppo-a37f) with:
 #   - UI "buffyboard" for getty/login, plus autostart Sway+foot terminal
-#     fullscreen (wvkbd keyboard, lisgd swipe gestures, volume-key font
-#     size) after login - Termux-like terminal, no SXMO desktop
+#     fullscreen (wvkbd keyboard, volume-key font size, Recent-button
+#     keyboard toggle) after login - Termux-like terminal, no SXMO desktop
 #   - TM NT35521S panel support (panel-oppo-a37-tm-nt35521s.c)
 #   - user "user", password 147147 (same first password as upstream)
 #
@@ -23,7 +23,7 @@ PORT_CLONE="$ROOT/work/pmos-port"
 EXP="$ROOT/work/export"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 # Keep the same Termux-like CLI set as the initial console build.
-EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,lisgd,font-dejavu,grim"
+EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,font-dejavu,grim"
 
 fail_tail() {
 	local log
@@ -274,7 +274,6 @@ exec foot
 for_window [app_id="foot"] fullscreen enable
 bindsym XF86AudioLowerVolume exec ~/vol-font.sh down
 bindsym XF86AudioRaiseVolume exec ~/vol-font.sh up
-exec ~/lisgd-start.sh
 exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
@@ -297,16 +296,6 @@ case "$1" in
   up)   wtype -s 50 -M ctrl -P plus -p plus -m ctrl ;;
   down) wtype -s 50 -M ctrl -P minus -p minus -m ctrl ;;
 esac
-EOF
-cat > "$FONT_OVERLAY/home/user/lisgd-start.sh" << 'EOF'
-#!/bin/sh
-pkill -x lisgd 2>/dev/null
-sleep 0.2
-DEV=$(awk '/^N: Name="Synaptics/{getline; print}' /proc/bus/input/devices | sed -n 's/.*\(event[0-9]*\).*/\/dev\/input\/\1/p' | head -1)
-[ -z "$DEV" ] && DEV=/dev/input/event2
-exec lisgd -d "$DEV" -t 60 -m 1000 \
-  -g "1,DU,B,*,R,killall -USR2 wvkbd-mobintl" \
-  -g "1,UD,B,*,R,killall -USR1 wvkbd-mobintl"
 EOF
 cat > "$FONT_OVERLAY/home/user/.ashrc" << 'EOF'
 PS1='\[\033[01;32m\]\u@\h\[\033[01;34m\]:\w\[\033[01;33m\]\$\[\033[00m\] '
@@ -418,8 +407,7 @@ ascii_colors=(29 29 29 29 29 29 29)
 EOF
 chmod 0755 \
   "$FONT_OVERLAY/home/user/foot-shell.sh" \
-  "$FONT_OVERLAY/home/user/vol-font.sh" \
-  "$FONT_OVERLAY/home/user/lisgd-start.sh"
+  "$FONT_OVERLAY/home/user/vol-font.sh"
 if sudo -n true 2>/dev/null; then
   ROOT_MNT="$ROOT/work/rootfs-mnt"
   rm -rf "$ROOT_MNT"; mkdir -p "$ROOT_MNT"
@@ -515,7 +503,7 @@ PY
     # SXMO/tinydm repair service in the console UI.
 
     # Graphical terminal autostart: seatd + tinydm (autologin sway session
-    # with the user config above: fullscreen foot + wvkbd + lisgd).
+    # with the user config above: fullscreen foot + wvkbd).
     # Buffyboard stays enabled for the getty login that precedes it; sway
     # ignores its uinput keyboard via the input config above.
     sudo install -d -m 0755 "$ROOT_MNT/etc/tinydm.d/env-wayland.d" \
