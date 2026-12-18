@@ -274,6 +274,7 @@ exec foot
 for_window [app_id="foot"] fullscreen enable
 bindsym XF86AudioLowerVolume exec ~/vol-font.sh down
 bindsym XF86AudioRaiseVolume exec ~/vol-font.sh up
+bindsym XF86PowerOff exec swaymsg "output * power toggle"
 exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
