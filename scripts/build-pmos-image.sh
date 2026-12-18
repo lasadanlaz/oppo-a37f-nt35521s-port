@@ -254,7 +254,8 @@ FONT_OVERLAY="$ROOT/work/font-overlay"
 rm -rf "$FONT_OVERLAY"
 mkdir -p "$FONT_OVERLAY/etc/conf.d" \
          "$FONT_OVERLAY/home/user/.config/sway" \
-         "$FONT_OVERLAY/home/user/.config/foot"
+         "$FONT_OVERLAY/home/user/.config/foot" \
+         "$FONT_OVERLAY/home/user/.config/neofetch"
 cat > "$FONT_OVERLAY/etc/conf.d/consolefont" << 'EOF'
 consolefont="/usr/share/consolefonts/ter-v32b.psf.gz"
 EOF
@@ -274,6 +275,7 @@ for_window [app_id="foot"] fullscreen enable
 bindsym XF86AudioLowerVolume exec ~/vol-font.sh down
 bindsym XF86AudioRaiseVolume exec ~/vol-font.sh up
 exec ~/lisgd-start.sh
+exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
 [main]
@@ -311,6 +313,108 @@ PS1='\[\033[01;32m\]\u@\h\[\033[01;34m\]:\w\[\033[01;33m\]\$\[\033[00m\] '
 EOF
 cat > "$FONT_OVERLAY/home/user/.profile" << 'EOF'
 export ENV="$HOME/.ashrc"
+EOF
+cat > "$FONT_OVERLAY/home/user/front-buttons.py" << 'EOF'
+#!/usr/bin/env python3
+# Front bezel buttons daemon: the capacitive strip below the display
+# reports plain MT touches at raw Y>=1780 (below active area) on the
+# Synaptics event2 device - there are no KEY_HOME/BACK events in mainline.
+# Classify by X thirds (raw width 1100): left=Recent, center=Home, right=Back.
+import struct, subprocess, time, sys, os
+
+DEV = "/dev/input/event2"
+LOG = "/tmp/buttons.log"
+YStart = 1780
+
+def run(cmd):
+    try:
+        subprocess.run(cmd, shell=True, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+def action(zone, x, y):
+    ts = time.strftime("%H:%M:%S")
+    with open(LOG, "a") as f:
+        f.write(f"{ts} {zone} x={x} y={y}\n")
+    if zone == "home":
+        # focus foot if running, otherwise launch it
+        r = subprocess.run(["pgrep", "-x", "foot"], capture_output=True)
+        if r.returncode == 0:
+            run("swaymsg '[app_id=\"foot\"] focus'")
+        else:
+            run("swaymsg exec foot")
+    elif zone == "back":
+        run("wtype -s 50 -k Escape")
+    elif zone == "recent":
+        run("swaymsg focus next")
+
+# resolve touchscreen node by name so eventN changes across boots don't matter
+devpath = DEV
+try:
+    txt = open("/proc/bus/input/devices").read()
+    for block in txt.split("\n\n"):
+        if 'Name="Synaptics s3203_ver5"' in block:
+            m = re_search = None
+            import re
+            mm = re.search(r'Handlers=.*(event\d+)', block)
+            if mm:
+                devpath = "/dev/input/" + mm.group(1)
+            break
+except Exception:
+    pass
+
+f = open(devpath, "rb", buffering=0)
+fmt = "llHHi"
+sz = struct.calcsize(fmt)
+slots = {}
+cur = 0
+last_act = 0.0
+while True:
+    data = f.read(sz)
+    if len(data) < sz:
+        break
+    _, _, typ, code, val = struct.unpack(fmt, data)
+    if typ != 3:  # EV_ABS only
+        continue
+    if code == 47:  # ABS_MT_SLOT
+        cur = val
+        slots.setdefault(cur, {})
+    elif code == 57:  # ABS_MT_TRACKING_ID
+        st = slots.setdefault(cur, {})
+        if val == -1:
+            x, y = st.get(53), st.get(54)
+            if x is not None and y is not None and y >= YStart:
+                now = time.time()
+                if now - last_act > 0.8:
+                    last_act = now
+                    zone = "recent" if x < 367 else ("home" if x < 733 else "back")
+                    action(zone, x, y)
+            slots[cur] = {}
+        else:
+            slots[cur] = {"53": None}
+    elif code in (53, 54):
+        slots.setdefault(cur, {})[code] = val
+EOF
+cat > "$FONT_OVERLAY/home/user/.config/neofetch/nura.txt" << 'EOF'
+
+${c1}           ██
+${c1}          ████
+${c1}         ██████
+${c1}         ███████
+${c1}      ███   ██████
+${c1}     █████    █████
+${c1}    █████      ██ █
+${c1}   █████         ████
+${c1}  ██████ █████████████
+${c1} ███████  █████████████
+
+EOF
+cat > "$FONT_OVERLAY/home/user/.config/neofetch/config.conf" << 'EOF'
+image_backend="ascii"
+image_source="/home/user/.config/neofetch/nura.txt"
+ascii_distro="auto"
+ascii_colors=(29 29 29 29 29 29 29)
 EOF
 chmod 0755 \
   "$FONT_OVERLAY/home/user/foot-shell.sh" \
