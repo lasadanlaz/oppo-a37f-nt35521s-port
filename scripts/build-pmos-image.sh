@@ -278,19 +278,14 @@ exec python3 /home/user/front-buttons.py
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/foot/foot.ini" << 'EOF'
 [main]
-font=DejaVu Sans Mono:size=9
+font=DejaVu Sans Mono:size=7
 shell=/home/user/foot-shell.sh
 [mouse]
 hide-when-typing=yes
 EOF
 cat > "$FONT_OVERLAY/home/user/foot-shell.sh" << 'EOF'
 #!/bin/sh
-if [ -f "$HOME/.config/neofetch/nura.txt" ]; then
-  printf '\033[38;2;0;132;67m'
-  cat "$HOME/.config/neofetch/nura.txt"
-  printf '\033[0m'
-fi
-command -v neofetch >/dev/null 2>&1 && neofetch --stdout
+command -v neofetch >/dev/null 2>&1 && neofetch
 exec /bin/sh -l
 EOF
 cat > "$FONT_OVERLAY/home/user/vol-font.sh" << 'EOF'
@@ -390,25 +385,27 @@ while True:
     elif code in (53, 54):
         slots.setdefault(cur, {})[code] = val
 EOF
+# NOTE: last art line ends in backslash+space on purpose (stops neofetch
+# from printing a literal reset-code artifact after it).
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/nura.txt" << 'EOF'
-                 /\
-                /  \
-               /    \
-              /      \
-             /        \
-            /          \
-            \           \
-          /\ \____       \
-         /  \____ \       \
-        /       /  \       \
-       /       /    \    ___\
-      /       /      \  / ____
-     /       /        \/ /    \
-    /       / __________/      \
-   /        \ \                 \
-  /          \ \                 \
- /           / /                  \
-/___________/ /____________________\
+${c1}                 /\
+${c1}                /  \
+${c1}               /    \
+${c1}              /      \
+${c1}             /        \
+${c1}            /          \
+${c1}            \           \
+${c1}          /\ \____       \
+${c1}         /  \____ \       \
+${c1}        /       /  \       \
+${c1}       /       /    \    ___\
+${c1}      /       /      \  / ____
+${c1}     /       /        \/ /    \
+${c1}    /       / __________/      \
+${c1}   /        \ \                 \
+${c1}  /          \ \                 \
+${c1} /           / /                  \
+${c1}/___________/ /____________________\ 
 EOF
 cat > "$FONT_OVERLAY/home/user/.config/neofetch/config.conf" << 'EOF'
 image_backend="ascii"
