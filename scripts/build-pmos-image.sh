@@ -477,12 +477,29 @@ DISP
     # driver: make the gadget expose CDC ECM instead of RNDIS.
     sudo sed -i 's/rndis/ecm/g' \
       "$ROOT_MNT/usr/bin/setup-usb-gadget.sh" 2>/dev/null || true
+    # Low-priority USB default route: used when no Wi-Fi default exists, so a
+    # host that NATs (e.g. GL.iNet Mango repeater) can provide internet over USB.
+    sudo sed -i '/log "Adding default route via 172.16.42.2\.\.\."/a\    ip route replace default via 172.16.42.2 dev "$IFACE" metric 21000 2>/dev/null || true' \
+      "$ROOT_MNT/usr/bin/setup-usb-gadget.sh" 2>/dev/null || true
     # Align unudhcpd with the gadget IP (defaults are 172.16.41.1/172.16.42.2).
     sudo tee "$ROOT_MNT/etc/conf.d/unudhcpd.usb0" >/dev/null << 'UDHCP'
 UNUDHCPD_SERVER="172.16.42.1"
 UNUDHCPD_CLIENT="172.16.42.2"
 UDHCP
     sudo chmod 0644 "$ROOT_MNT/etc/conf.d/unudhcpd.usb0"
+    # Keep DNS working over USB or Wi-Fi (NM must not overwrite resolv.conf).
+    sudo install -d -m 0755 "$ROOT_MNT/etc/NetworkManager/conf.d"
+    sudo tee "$ROOT_MNT/etc/NetworkManager/conf.d/99-dns-static.conf" >/dev/null << 'DNSN'
+[main]
+dns=none
+DNSN
+    sudo tee "$ROOT_MNT/etc/resolv.conf" >/dev/null << 'RESOLV'
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+RESOLV
+    sudo chmod 0644 \
+      "$ROOT_MNT/etc/NetworkManager/conf.d/99-dns-static.conf" \
+      "$ROOT_MNT/etc/resolv.conf"
     sudo tee "$ROOT_MNT/etc/init.d/usb-nat" >/dev/null << 'NATD'
 #!/sbin/openrc-run
 description="USB NAT sharing (usb0 -> wlan0)"
