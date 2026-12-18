@@ -110,10 +110,10 @@ sub_once(boe_cp,
          + "\tsed -i 's/wcn36xx_smd_enter_imps(wcn);/\\/\\* enter_imps disabled (local fix) \\*\\/;/' drivers/net/wireless/ath/wcn36xx/main.c\n"
          + "\tgrep -q 'WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 3600000)' drivers/net/wireless/ath/wcn36xx/smd.c\n"
          + "\tgrep -q 'local-mac-address' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
-         + "\tprintf '%s\\n' '' '&tlmm {' '    usb_id_default: usb-id-default-state {' '        pins = \"gpio110\";' '        function = \"gpio\";' '        drive-strength = <8>;' '        bias-pull-up;' '    };' '};' '' '&usb {' '    dr_mode = \"otg\";' '    extcon = <&pm8916_usbin>, <&usb_id>;' '    vbus-supply = <&usb_otg_vbus>;' '};' '' '&usb_hs_phy {' '    extcon = <&pm8916_usbin>;' '};' '' '/ {' '    usb_id: usb-id {' '        compatible = \"linux,extcon-usb-gpio\";' '        id-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;' '        pinctrl-names = \"default\";' '        pinctrl-0 = <&usb_id_default>;' '    };' '};' >> arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tprintf '%s\\n' '' '&tlmm {' '    usb_id_default: usb-id-default-state {' '        pins = \"gpio110\";' '        function = \"gpio\";' '        drive-strength = <8>;' '        bias-pull-up;' '    };' '};' '' '&usb {' '    dr_mode = \"otg\";' '    extcon = <&bq24196>, <&usb_id>;' '    vbus-supply = <&usb_otg_vbus>;' '};' '' '&usb_hs_phy {' '    extcon = <&bq24196>;' '};' '' '/ {' '    usb_id: usb-id {' '        compatible = \"linux,extcon-usb-gpio\";' '        id-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;' '        pinctrl-names = \"default\";' '        pinctrl-0 = <&usb_id_default>;' '    };' '};' >> arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
          + "\tsed -i 's/^# CONFIG_EXTCON_USB_GPIO is not set/CONFIG_EXTCON_USB_GPIO=y/; s/^CONFIG_EXTCON_USB_GPIO=m/CONFIG_EXTCON_USB_GPIO=y/' .config\n"
          + "\tgrep -q '^CONFIG_EXTCON_USB_GPIO=y' .config || echo 'CONFIG_EXTCON_USB_GPIO=y' >> .config\n"
-         + "\tgrep -q 'extcon = <&pm8916_usbin>, <&usb_id>' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
+         + "\tgrep -q 'extcon = <&bq24196>, <&usb_id>' arch/arm64/boot/dts/qcom/msm8916-oppo-a37.dts\n"
          + "\tgrep -q 'CONFIG_EXTCON_USB_GPIO=y' .config\n",
          "prepare() cp line")
 
@@ -494,6 +494,11 @@ NATD
     sudo chmod 0755 "$ROOT_MNT/etc/init.d/usb-nat"
     sudo ln -sf /etc/init.d/usb-nat \
       "$ROOT_MNT/etc/runlevels/default/usb-nat"
+    # Enable RNDIS gadget at boot (service exists in rootfs but was not in any runlevel)
+    if [ -f "$ROOT_MNT/etc/init.d/usb-gadget" ]; then
+      sudo ln -sf /etc/init.d/usb-gadget \
+        "$ROOT_MNT/etc/runlevels/default/usb-gadget"
+    fi
 
     sudo sync
     sudo umount "$ROOT_MNT"
