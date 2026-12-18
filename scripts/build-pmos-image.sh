@@ -253,7 +253,7 @@ FONT_OVERLAY="$ROOT/work/font-overlay"
 rm -rf "$FONT_OVERLAY"
 mkdir -p "$FONT_OVERLAY/etc/conf.d"
 cat > "$FONT_OVERLAY/etc/conf.d/consolefont" << 'EOF'
-consolefont="ter-v32b"
+consolefont="/usr/share/consolefonts/ter-v32b.psf.gz"
 EOF
 cat > "$FONT_OVERLAY/etc/conf.d/keymaps" << 'EOF'
 keymap="us"
@@ -317,6 +317,39 @@ for i, line in enumerate(lines):
 open(path, "w").write("\n".join(lines) + "\n")
 print("group membership patched" if changed else "group membership already ok")
 PY
+
+    # Console font: the consolefont service is not enabled by default in
+    # the exported rootfs, and BusyBox setfont does not search the font
+    # directory (the conf above uses a full path). Enable it in boot.
+    sudo ln -sf /etc/init.d/consolefont \
+      "$ROOT_MNT/etc/runlevels/boot/consolefont"
+
+    # Buffyboard scans input devices only once at startup; on this device
+    # the Synaptics i2c touchscreen can probe after the service starts,
+    # leaving the on-screen keyboard dead until manually restarted.
+    # Wait for the touchscreen in start_pre() before buffyboard scans.
+    if [ -f "$ROOT_MNT/etc/init.d/buffyboard" ]; then
+      sudo python3 - "$ROOT_MNT/etc/init.d/buffyboard" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+if "Synaptics s3203" not in text:
+    wait = (
+        "\t# Wait for the Synaptics touchscreen: buffyboard scans input\n"
+        "\t# devices only once at startup and i2c probe can land later.\n"
+        "\t_n=0\n"
+        "\twhile ! grep -q \"Synaptics s3203\" /proc/bus/input/devices 2>/dev/null; do\n"
+        "\t\t[ \"$_n\" -ge 150 ] && break\n"
+        "\t\tsleep 0.2\n"
+        "\t\t_n=$((_n+1))\n"
+        "\tdone\n"
+    )
+    assert "start_pre()\n{\n" in text
+    text = text.replace("start_pre()\n{\n", "start_pre()\n{\n" + wait, 1)
+    open(path, "w").write(text)
+    print("buffyboard touchscreen wait patched")
+PY
+    fi
 
     # Home ownership/dirs are fixed above at build time; no per-boot
     # SXMO/tinydm repair service in the console UI.
