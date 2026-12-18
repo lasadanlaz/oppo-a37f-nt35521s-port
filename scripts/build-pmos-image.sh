@@ -473,6 +473,16 @@ DISP
     # Remove the reverse-direction default route the gadget script adds.
     sudo sed -i '/default via 172.16.42.2/d; /nameserver 8.8.8.8/d' \
       "$ROOT_MNT/usr/bin/setup-usb-gadget.sh" 2>/dev/null || true
+    # Samsung J7 Prime host has CONFIG_USB_NET_CDCETHER=y but no RNDIS host
+    # driver: make the gadget expose CDC ECM instead of RNDIS.
+    sudo sed -i 's/rndis/ecm/g' \
+      "$ROOT_MNT/usr/bin/setup-usb-gadget.sh" 2>/dev/null || true
+    # Align unudhcpd with the gadget IP (defaults are 172.16.41.1/172.16.42.2).
+    sudo tee "$ROOT_MNT/etc/conf.d/unudhcpd.usb0" >/dev/null << 'UDHCP'
+UNUDHCPD_SERVER="172.16.42.1"
+UNUDHCPD_CLIENT="172.16.42.2"
+UDHCP
+    sudo chmod 0644 "$ROOT_MNT/etc/conf.d/unudhcpd.usb0"
     sudo tee "$ROOT_MNT/etc/init.d/usb-nat" >/dev/null << 'NATD'
 #!/sbin/openrc-run
 description="USB NAT sharing (usb0 -> wlan0)"
@@ -494,7 +504,7 @@ NATD
     sudo chmod 0755 "$ROOT_MNT/etc/init.d/usb-nat"
     sudo ln -sf /etc/init.d/usb-nat \
       "$ROOT_MNT/etc/runlevels/default/usb-nat"
-    # Enable RNDIS gadget at boot (service exists in rootfs but was not in any runlevel)
+    # Enable USB ECM gadget at boot (service exists in rootfs but was not in any runlevel)
     if [ -f "$ROOT_MNT/etc/init.d/usb-gadget" ]; then
       sudo ln -sf /etc/init.d/usb-gadget \
         "$ROOT_MNT/etc/runlevels/default/usb-gadget"
