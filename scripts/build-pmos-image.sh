@@ -23,7 +23,7 @@ PORT_CLONE="$ROOT/work/pmos-port"
 EXP="$ROOT/work/export"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 # Keep the same Termux-like CLI set as the initial console build.
-EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,font-dejavu,grim"
+EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,font-dejavu,grim,dnscrypt-proxy"
 
 fail_tail() {
 	local log
@@ -664,6 +664,279 @@ fi
 FETCHSH
     sudo chmod 0644 "$ROOT_MNT/etc/profile.d/99-nura-fetch.sh"
     sudo truncate -s 0 "$ROOT_MNT/etc/motd"
+    # DNS-over-HTTPS via local dnscrypt-proxy (127.0.0.1:53). The picker
+    # script tests provider endpoints and rewrites server_names on choice.
+    if [ -f "$ROOT_MNT/etc/dnscrypt-proxy/dnscrypt-proxy.toml" ]; then
+      sudo sed -i "s|^#\?[[:space:]]*server_names[[:space:]]*=.*|server_names = ['cloudflare']|" \
+        "$ROOT_MNT/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
+    fi
+    sudo tee "$ROOT_MNT/usr/local/bin/pilih-dns-doh" >/dev/null << 'PYEOF'
+#!/usr/bin/env python3
+"""Pilih DNS-over-HTTPS (DoH) yang jalan dari internet, lalu apply via dnscrypt-proxy lokal.
+
+Contoh:
+  sudo pilih-dns-doh            # tes semua + pilih interaktif (terminal)
+  sudo pilih-dns-doh --test     # tes saja, tampilkan tabel
+  sudo pilih-dns-doh cloudflare # langsung apply provider tsb
+  sudo pilih-dns-doh --plain google   # mode DNS biasa pakai IP provider
+  sudo pilih-dns-doh --off      # kembali DNS biasa 1.1.1.1 + 8.8.8.8, proxy mati
+"""
+import json, os, re, shutil, socket, struct, subprocess, sys, time, urllib.request
+
+PROVIDERS = [
+    ("cloudflare", "https://cloudflare-dns.com/dns-query", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", "1.1.1.1"),
+    ("google", "https://dns.google/dns-query", "https://dns.google/resolve?name=example.com&type=A", "8.8.8.8"),
+    ("quad9", "https://dns.quad9.net/dns-query", "https://dns.quad9.net/dns-query?name=example.com&type=A", "9.9.9.9"),
+    ("adguard", "https://dns.adguard-dns.com/dns-query", "https://dns.adguard-dns.com/resolve?name=example.com&type=A", "94.140.14.14"),
+    ("mullvad", "https://dns.mullvad.net/dns-query", "https://dns.mullvad.net/dns-query?name=example.com&type=A", "194.242.2.2"),
+    ("cleanbrowsing", "https://doh.cleanbrowsing.org/doh/security-filter/", "https://doh.cleanbrowsing.org/doh/security-filter?name=example.com&type=A", "185.228.168.9"),
+]
+RESOLV = "/etc/resolv.conf"
+RESOLV_BAK = "/etc/resolv.conf.bak-doh"
+TOML = "/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
+TOML_BAK = "/etc/dnscrypt-proxy/dnscrypt-proxy.toml.bak-pilihdns"
+RESOLVERS_CACHE = "/var/cache/dnscrypt-proxy/public-resolvers.md"
+SVC = "dnscrypt-proxy"
+
+def http_get_json(url):
+    req = urllib.request.Request(url, headers={"Accept": "application/dns-json", "User-Agent": "pilih-dns-doh/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        data = json.load(r)
+    return bool(data.get("Answer"))
+
+def http_wire(url):
+    pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+    for part in ("example", "com"):
+        pkt += bytes([len(part)]) + part.encode()
+    pkt += b"\x00" + struct.pack("!HH", 1, 1)
+    req = urllib.request.Request(url, data=pkt, headers={"Content-Type": "application/dns-message", "Accept": "application/dns-message", "User-Agent": "pilih-dns-doh/1.0"}, method="POST")
+    with urllib.request.urlopen(req, timeout=8) as r:
+        body = r.read()
+    if len(body) < 12:
+        return False
+    _id, _flags, _qd, an = struct.unpack("!HHHH", body[:8])
+    return an >= 1
+
+def test_provider(entry):
+    name, wire, js, plain = entry
+    t0 = time.time()
+    try:
+        if http_get_json(js):
+            return True, int((time.time() - t0) * 1000), "json"
+    except Exception:
+        pass
+    t0 = time.time()
+    try:
+        if http_wire(wire):
+            return True, int((time.time() - t0) * 1000), "wire"
+    except Exception:
+        pass
+    return False, 0, ""
+
+def test_all():
+    results = []
+    print(f"{'Provider':<16} {'Status':<10} {'Waktu':>8}  Cara")
+    print("-" * 52)
+    for e in PROVIDERS:
+        ok, ms, how = test_provider(e)
+        print(f"{e[0]:<16} {'OK' if ok else 'GAGAL':<10} {(str(ms) + 'ms') if ok else '-':>8}  {how}")
+        results.append((e, ok, ms))
+    return results
+
+def load_resolver_names():
+    txt = None
+    try:
+        txt = open(RESOLVERS_CACHE).read()
+    except Exception:
+        try:
+            req = urllib.request.Request("https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/public-resolvers.md", headers={"User-Agent": "pilih-dns-doh/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                txt = r.read().decode()
+        except Exception:
+            return []
+    return re.findall(r"^##\s+(\S+)", txt, re.M)
+
+def dnscrypt_name(provider, names):
+    def find(pred):
+        for n in names:
+            if pred(n):
+                return n
+        return None
+    if provider == "cloudflare":
+        return find(lambda n: n == "cloudflare")
+    if provider == "google":
+        return find(lambda n: n == "google")
+    if provider == "quad9":
+        return find(lambda n: n.startswith("quad9-doh-ip4-port443-filter-pri")) or find(lambda n: n.startswith("quad9-doh") and "ipv6" not in n)
+    if provider == "adguard":
+        return find(lambda n: n == "adguard-dns-doh") or find(lambda n: n == "adguard-dns")
+    if provider == "mullvad":
+        return find(lambda n: n.startswith("mullvad") and "ipv4" in n)
+    if provider == "cleanbrowsing":
+        return find(lambda n: n == "cleanbrowsing-adult-doh") or find(lambda n: n == "cleanbrowsing-adult")
+    return None
+
+def backup_resolv():
+    if os.path.exists(RESOLV) and not os.path.exists(RESOLV_BAK):
+        shutil.copy2(RESOLV, RESOLV_BAK)
+
+def write_resolv(lines):
+    backup_resolv()
+    with open(RESOLV, "w") as f:
+        f.writelines(lines)
+
+def svc_restart():
+    r = subprocess.run(["rc-service", SVC, "restart"], capture_output=True, text=True, timeout=40)
+    return r.returncode == 0
+
+def svc_stop():
+    subprocess.run(["rc-service", SVC, "stop"], capture_output=True, timeout=20)
+
+def wait_ready():
+    pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+    for part in ("example", "com"):
+        pkt += bytes([len(part)]) + part.encode()
+    pkt += b"\x00" + struct.pack("!HH", 1, 1)
+    for _ in range(12):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(3)
+            s.sendto(pkt, ("127.0.0.1", 53))
+            s.recvfrom(2048)
+            s.close()
+            return True
+        except Exception:
+            time.sleep(1)
+    return False
+
+def verify_local():
+    code = "import socket; print(socket.gethostbyname('example.com'))"
+    for _ in range(3):
+        try:
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0 and r.stdout.strip():
+                return True
+        except Exception:
+            pass
+        time.sleep(2)
+    return False
+
+def apply_doh(entry):
+    name, wire, js, plain = entry
+    ok, ms, how = test_provider(entry)
+    print(f"[{name}] tes DoH: {'OK ' + str(ms) + 'ms (' + how + ')' if ok else 'GAGAL'}")
+    if not ok:
+        print("Gagal: endpoint DoH provider ini tidak terjangkau/berhasil. Tidak diterapkan.")
+        return 1
+    sname = dnscrypt_name(name, load_resolver_names())
+    if not sname:
+        print(f"Gagal: dnscrypt-proxy tidak punya server untuk '{name}' di daftar resolver saat ini.")
+        return 1
+    if not os.path.exists(TOML_BAK):
+        shutil.copy2(TOML, TOML_BAK)
+    txt = open(TOML).read()
+    txt2, n = re.subn(r"^#?\s*server_names\s*=.*$", f"server_names = ['{sname}']", txt, count=1, flags=re.M)
+    if n == 0:
+        print("Gagal: baris server_names tidak ditemukan di dnscrypt-proxy.toml")
+        return 1
+    txt2, _n = re.subn(r"^#?\s*listen_addresses\s*=.*$", "listen_addresses = ['127.0.0.1:53']", txt2, count=1, flags=re.M)
+    open(TOML, "w").write(txt2)
+    if not svc_restart():
+        print(f"Gagal: service {SVC} tidak bisa restart. Cek: rc-service {SVC} status")
+        return 1
+    if not wait_ready():
+        print("Gagal: proxy lokal tidak kunjung menjawab di 127.0.0.1:53 setelah restart.")
+        return 1
+    write_resolv(["nameserver 127.0.0.1\n"])
+    if verify_local():
+        print(f"BERHASIL: DNS sekarang lewat DoH lokal (127.0.0.1) -> {name} (dnscrypt: {sname})")
+        return 0
+    print("Gagal verifikasi resolusi lokal, rollback resolv.conf.")
+    if os.path.exists(RESOLV_BAK):
+        shutil.copy2(RESOLV_BAK, RESOLV)
+    svc_restart()
+    return 1
+
+def apply_plain(plain):
+    if plain != "1.1.1.1":
+        write_resolv([f"nameserver {plain}\n", "nameserver 1.1.1.1\n"])
+    else:
+        write_resolv(["nameserver 1.1.1.1\n", "nameserver 8.8.8.8\n"])
+    svc_stop()
+    print(f"BERHASIL: DNS biasa (tanpa proxy) -> {plain}")
+    return 0
+
+def need_root():
+    if os.geteuid() != 0:
+        print("Butuh root untuk apply. Jalankan: sudo pilih-dns-doh ...")
+        return False
+    return True
+
+def main(argv):
+    args = argv[1:]
+    if "--list" in args or "-l" in args:
+        for e in PROVIDERS:
+            print(f"{e[0]:<16} {e[1]}  (IP biasa: {e[3]})")
+        return 0
+    if "--test" in args or "-t" in args:
+        test_all()
+        return 0
+    if "--off" in args:
+        if not need_root(): return 1
+        return apply_plain("1.1.1.1")
+    if "--plain" in args:
+        if not need_root(): return 1
+        idx = args.index("--plain")
+        if idx + 1 >= len(args):
+            print("Pakai: sudo pilih-dns-doh --plain <provider>")
+            return 2
+        name = args[idx + 1]
+        e = next((x for x in PROVIDERS if x[0] == name), None)
+        if not e:
+            print(f"Provider tidak dikenal: {name}"); return 2
+        return apply_plain(e[3])
+    if args:
+        name = args[0]
+        e = next((x for x in PROVIDERS if x[0] == name), None)
+        if not e:
+            print(f"Provider tidak dikenal: {name}")
+            print("Daftar: " + ", ".join(x[0] for x in PROVIDERS))
+            return 2
+        if not need_root(): return 1
+        return apply_doh(e)
+    results = test_all()
+    if not sys.stdin.isatty():
+        print("\nPakai: sudo pilih-dns-doh <provider> untuk apply, atau --test untuk tes saja.")
+        return 0
+    if not need_root():
+        return 1
+    ok_names = [e[0] for e, ok, ms in results if ok]
+    if not ok_names:
+        print("Tidak ada provider yang lolos tes.")
+        return 1
+    print("\nKetik nama provider untuk apply (Enter = batal):")
+    try:
+        choice = input("> ").strip()
+    except EOFError:
+        return 0
+    if not choice:
+        print("Batal.")
+        return 0
+    e = next((x for x in PROVIDERS if x[0] == choice), None)
+    if not e:
+        print(f"Provider tidak dikenal: {choice}")
+        return 2
+    return apply_doh(e)
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+PYEOF
+    sudo chmod 0755 "$ROOT_MNT/usr/local/bin/pilih-dns-doh"
+    if [ -f "$ROOT_MNT/etc/init.d/dnscrypt-proxy" ]; then
+      sudo ln -sf /etc/init.d/dnscrypt-proxy \
+        "$ROOT_MNT/etc/runlevels/default/dnscrypt-proxy"
+    fi
+
 
     # Wi-Fi userspace settings intentionally omitted: the previous baked
     # GL-INET profile, NM powersave-off default, wifi-keepalive service
@@ -703,8 +976,7 @@ UDHCP
 dns=none
 DNSN
     sudo tee "$ROOT_MNT/etc/resolv.conf" >/dev/null << 'RESOLV'
-nameserver 1.1.1.1
-nameserver 8.8.8.8
+nameserver 127.0.0.1
 RESOLV
     sudo chmod 0644 \
       "$ROOT_MNT/etc/NetworkManager/conf.d/99-dns-static.conf" \
