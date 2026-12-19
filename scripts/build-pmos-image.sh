@@ -690,6 +690,7 @@ PROVIDERS = [
     ("adguard", "https://dns.adguard-dns.com/dns-query", "https://dns.adguard-dns.com/resolve?name=example.com&type=A", "94.140.14.14"),
     ("mullvad", "https://dns.mullvad.net/dns-query", "https://dns.mullvad.net/dns-query?name=example.com&type=A", "194.242.2.2"),
     ("cleanbrowsing", "https://doh.cleanbrowsing.org/doh/security-filter/", "https://doh.cleanbrowsing.org/doh/security-filter?name=example.com&type=A", "185.228.168.9"),
+    ("dns.sb", "https://doh.dns.sb/dns-query", "https://doh.dns.sb/dns-query?name=example.com&type=A", "185.222.222.222"),
 ]
 RESOLV = "/etc/resolv.conf"
 RESOLV_BAK = "/etc/resolv.conf.bak-doh"
@@ -774,6 +775,8 @@ def dnscrypt_name(provider, names):
         return find(lambda n: n.startswith("mullvad") and "ipv4" in n)
     if provider == "cleanbrowsing":
         return find(lambda n: n == "cleanbrowsing-adult-doh") or find(lambda n: n == "cleanbrowsing-adult")
+    if provider == "dns.sb":
+        return find(lambda n: n == "dns.sb") or find(lambda n: "dns-sb" in n)
     return None
 
 def backup_resolv():
