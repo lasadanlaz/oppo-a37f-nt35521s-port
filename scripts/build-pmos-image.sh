@@ -23,7 +23,7 @@ PORT_CLONE="$ROOT/work/pmos-port"
 EXP="$ROOT/work/export"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 # Keep the same Termux-like CLI set as the initial console build.
-EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,font-dejavu,grim,dnscrypt-proxy"
+EXTRA_PACKAGES="openssh,tmux,vim,nano,less,curl,wget,git,htop,usbutils,util-linux,shadow,iptables,sway,foot,wvkbd-mobintl,seatd,seatd-openrc,tinydm,swaybg,wtype,font-dejavu,grim,dnscrypt-proxy,stubby,libcap"
 
 fail_tail() {
 	local log
@@ -678,10 +678,12 @@ Contoh:
   sudo pilih-dns-doh            # tes semua + pilih interaktif (terminal)
   sudo pilih-dns-doh --test     # tes saja, tampilkan tabel
   sudo pilih-dns-doh cloudflare # langsung apply provider tsb
+  sudo pilih-dns-doh --dot quad9      # apply provider via DNS-over-TLS (stubby)
+  sudo pilih-dns-doh --dot-test       # tes endpoint DoT saja
   sudo pilih-dns-doh --plain google   # mode DNS biasa pakai IP provider
   sudo pilih-dns-doh --off      # kembali DNS biasa 1.1.1.1 + 8.8.8.8, proxy mati
 """
-import json, os, re, shutil, socket, struct, subprocess, sys, time, urllib.request
+import json, os, re, shutil, socket, ssl, struct, subprocess, sys, time, urllib.request
 
 PROVIDERS = [
     ("cloudflare", "https://cloudflare-dns.com/dns-query", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", "1.1.1.1"),
@@ -692,6 +694,18 @@ PROVIDERS = [
     ("cleanbrowsing", "https://doh.cleanbrowsing.org/doh/security-filter/", "https://doh.cleanbrowsing.org/doh/security-filter?name=example.com&type=A", "185.228.168.9"),
     ("dns.sb", "https://doh.dns.sb/dns-query", "https://doh.dns.sb/dns-query?name=example.com&type=A", "185.222.222.222"),
 ]
+DOT_PROVIDERS = {
+    "cloudflare": "cloudflare-dns.com",
+    "google": "dns.google",
+    "quad9": "dns.quad9.net",
+    "adguard": "dns.adguard-dns.com",
+    "mullvad": "dns.mullvad.net",
+    "cleanbrowsing": "doh.cleanbrowsing.org",
+    "opendns": "dns.opendns.com",
+    "dns.sb": "dot.dns.sb",
+    "switch.ch": "dns.switch.ch",
+    "nextdns": "dns.nextdns.io",
+}
 RESOLV = "/etc/resolv.conf"
 RESOLV_BAK = "/etc/resolv.conf.bak-doh"
 TOML = "/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
@@ -794,6 +808,9 @@ def svc_restart():
 
 def svc_stop():
     subprocess.run(["rc-service", SVC, "stop"], capture_output=True, timeout=20)
+    subprocess.run(["rc-service", "stubby", "stop"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "del", SVC, "default"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "del", "stubby", "default"], capture_output=True, timeout=20)
 
 def wait_ready():
     pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
@@ -844,6 +861,9 @@ def apply_doh(entry):
         return 1
     txt2, _n = re.subn(r"^#?\s*listen_addresses\s*=.*$", "listen_addresses = ['127.0.0.1:53']", txt2, count=1, flags=re.M)
     open(TOML, "w").write(txt2)
+    subprocess.run(["rc-service", "stubby", "stop"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "del", "stubby", "default"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "add", SVC, "default"], capture_output=True, timeout=20)
     if not svc_restart():
         print(f"Gagal: service {SVC} tidak bisa restart. Cek: rc-service {SVC} status")
         return 1
@@ -857,6 +877,126 @@ def apply_doh(entry):
     print("Gagal verifikasi resolusi lokal, rollback resolv.conf.")
     if os.path.exists(RESOLV_BAK):
         shutil.copy2(RESOLV_BAK, RESOLV)
+    svc_restart()
+    return 1
+
+def test_dot_provider(name, host):
+    t0 = time.time()
+    try:
+        ip = socket.gethostbyname(host)
+    except Exception:
+        return False, int((time.time() - t0) * 1000), ""
+    pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+    for part in ("example", "com"):
+        pkt += bytes([len(part)]) + part.encode()
+    pkt += b"\x00" + struct.pack("!HH", 1, 1)
+    try:
+        ctx = ssl.create_default_context()
+        raw = socket.create_connection((ip, 853), timeout=6)
+        ss = ctx.wrap_socket(raw, server_hostname=host)
+        ss.settimeout(6)
+        ss.sendall(struct.pack("!H", len(pkt)) + pkt)
+        hdr = b""
+        while len(hdr) < 2:
+            chunk = ss.recv(2 - len(hdr))
+            if not chunk:
+                raise ConnectionError("eof")
+            hdr += chunk
+        ln = struct.unpack("!H", hdr)[0]
+        data = b""
+        while len(data) < ln:
+            chunk = ss.recv(ln - len(data))
+            if not chunk:
+                break
+            data += chunk
+        ss.close()
+        if len(data) >= 8 and struct.unpack("!H", data[6:8])[0] >= 1:
+            return True, int((time.time() - t0) * 1000), "dot"
+    except Exception:
+        pass
+    return False, int((time.time() - t0) * 1000), ""
+
+def test_dot_all():
+    results = []
+    print(f"{'Provider':<16} {'Status':<10} {'Waktu':>8}  Host DoT")
+    print("-" * 62)
+    for name, host in DOT_PROVIDERS.items():
+        ok, ms, how = test_dot_provider(name, host)
+        print(f"{name:<16} {'OK' if ok else 'GAGAL':<10} {(str(ms) + 'ms') if ok else '-':>8}  {host}")
+        results.append((name, ok, ms))
+    return results
+
+def write_stubby_config(ip, tls_name):
+    src = "/etc/stubby/stubby.yml"
+    bak = "/etc/stubby/stubby.yml.bak-pilihdns"
+    try:
+        txt = open(src).read()
+    except Exception:
+        return False
+    marker = "\nupstream_recursive_servers:"
+    idx = txt.find(marker)
+    if idx == -1:
+        return False
+    if not os.path.exists(bak):
+        shutil.copy2(src, bak)
+    head = txt[:idx + 1] + "upstream_recursive_servers:\n"
+    new = head + f'  - address_data: {ip}\n    tls_auth_name: "{tls_name}"\n'
+    open(src, "w").write(new)
+    return True
+
+def apply_dot_provider(name):
+    host = DOT_PROVIDERS.get(name)
+    if not host:
+        print(f"Provider DoT tidak dikenal: {name}")
+        print("Daftar: " + ", ".join(DOT_PROVIDERS.keys()))
+        return 2
+    ok, ms, how = test_dot_provider(name, host)
+    print(f"[{name}] tes DoT: {'OK ' + str(ms) + 'ms' if ok else 'GAGAL'}")
+    if not ok:
+        print("Gagal: endpoint DoT provider ini tidak terjangkau/berhasil. Tidak diterapkan.")
+        return 1
+    try:
+        ip = socket.gethostbyname(host)
+    except Exception as e:
+        print(f"Gagal resolve {host}: {e}")
+        return 1
+    subprocess.run(["rc-service", SVC, "stop"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "del", SVC, "default"], capture_output=True, timeout=20)
+    if not write_stubby_config(ip, host):
+        print("Gagal: section upstream_recursive_servers tidak ditemukan di stubby.yml")
+        subprocess.run(["rc-update", "add", SVC, "default"], capture_output=True, timeout=20)
+        svc_restart()
+        return 1
+    for _bin in ("/usr/bin/stubby", "/usr/sbin/stubby"):
+        if os.path.exists(_bin):
+            subprocess.run(["setcap", "cap_net_bind_service=+ep", _bin], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "add", "stubby", "default"], capture_output=True, timeout=20)
+    r = subprocess.run(["rc-service", "stubby", "restart"], capture_output=True, text=True, timeout=40)
+    if r.returncode != 0:
+        print("Gagal: service stubby tidak bisa restart. Cek: rc-service stubby status")
+        subprocess.run(["rc-update", "del", "stubby", "default"], capture_output=True, timeout=20)
+        subprocess.run(["rc-update", "add", SVC, "default"], capture_output=True, timeout=20)
+        svc_restart()
+        return 1
+    if not wait_ready():
+        print("Gagal: proxy lokal tidak kunjung menjawab di 127.0.0.1:53 setelah restart stubby.")
+        if os.path.exists(RESOLV_BAK):
+            shutil.copy2(RESOLV_BAK, RESOLV)
+        subprocess.run(["rc-service", "stubby", "stop"], capture_output=True, timeout=20)
+        subprocess.run(["rc-update", "del", "stubby", "default"], capture_output=True, timeout=20)
+        subprocess.run(["rc-update", "add", SVC, "default"], capture_output=True, timeout=20)
+        svc_restart()
+        return 1
+    write_resolv(["nameserver 127.0.0.1\n"])
+    if verify_local():
+        print(f"BERHASIL: DNS sekarang lewat DoT lokal (127.0.0.1) -> {name} (stubby: {host} {ip})")
+        return 0
+    print("Gagal verifikasi resolusi lokal, rollback ke konfigurasi sebelumnya.")
+    if os.path.exists(RESOLV_BAK):
+        shutil.copy2(RESOLV_BAK, RESOLV)
+    subprocess.run(["rc-service", "stubby", "stop"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "del", "stubby", "default"], capture_output=True, timeout=20)
+    subprocess.run(["rc-update", "add", SVC, "default"], capture_output=True, timeout=20)
     svc_restart()
     return 1
 
@@ -898,6 +1038,31 @@ def main(argv):
         if not e:
             print(f"Provider tidak dikenal: {name}"); return 2
         return apply_plain(e[3])
+    if "--dot-test" in args:
+        test_dot_all()
+        return 0
+    if "--dot" in args:
+        idx = args.index("--dot")
+        if idx + 1 < len(args):
+            if not need_root(): return 1
+            return apply_dot_provider(args[idx + 1])
+        results = test_dot_all()
+        if not sys.stdin.isatty():
+            print("\nPakai: sudo pilih-dns-doh --dot <provider>")
+            return 0
+        if not need_root(): return 1
+        if not any(ok for _n, ok, _m in results):
+            print("Tidak ada provider DoT yang lolos tes.")
+            return 1
+        print("\nKetik nama provider DoT untuk apply (Enter = batal):")
+        try:
+            choice = input("> ").strip()
+        except EOFError:
+            return 0
+        if not choice:
+            print("Batal.")
+            return 0
+        return apply_dot_provider(choice)
     if args:
         name = args[0]
         e = next((x for x in PROVIDERS if x[0] == name), None)
